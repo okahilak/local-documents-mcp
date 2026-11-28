@@ -259,13 +259,11 @@ export async function pdfReadText(inputPath, pages) {
   return header + parts.join("\n") + footer;
 }
 
-export async function pdfRenderPage(inputPath, page, dpi = 144, format = "auto") {
-  const file = resolveAllowedFile(inputPath, PDF_EXT);
-  const doc = await openPdfium(file);
-  const numPages = doc.getPageCount();
-  if (!Number.isInteger(page) || page < 1 || page > numPages) {
-    throw new Error(`Page ${page} is out of range (document has ${numPages} pages).`);
-  }
+export const MAX_RENDER_PAGES = 10;
+const MULTI_PAGE_PNG_LIMIT = 1.5 * 1024 * 1024; // per page when several are returned together
+const MULTI_PAGE_BUDGET = 12 * 1024 * 1024; // all images of one call together
+
+async function renderOne(doc, name, page, numPages, dpi, format, pngLimit) {
   const p = doc.getPage(page - 1);
   const { originalWidth, originalHeight } = p.getOriginalSize();
   let scale = Math.max(0.1, Math.min(dpi, 400) / 72);
@@ -290,13 +288,73 @@ export async function pdfRenderPage(inputPath, page, dpi = 144, format = "auto")
     png.data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     bytes = PNG.sync.write(png, { colorType: 2, deflateLevel: 6 });
     mimeType = "image/png";
-    if (format === "auto" && bytes.length > PNG_SIZE_LIMIT) ({ mimeType, bytes } = encodeJpeg(data, width, height));
+    if (format === "auto" && bytes.length > pngLimit) ({ mimeType, bytes } = encodeJpeg(data, width, height));
   }
 
   return {
     image: { data: Buffer.from(bytes).toString("base64"), mimeType },
-    caption: `${path.basename(file.realPath)} — page ${page} of ${numPages} (${width}×${height}px, ${mimeType}, ${Math.round(bytes.length / 1024)} KB)`,
+    bytes: bytes.length,
+    caption: `${name} — page ${page} of ${numPages} (${width}×${height}px, ${mimeType}, ${Math.round(bytes.length / 1024)} KB)`,
   };
+}
+
+export async function pdfRenderPage(inputPath, page, dpi = 144, format = "auto") {
+  const file = resolveAllowedFile(inputPath, PDF_EXT);
+  const doc = await openPdfium(file);
+  const numPages = doc.getPageCount();
+  if (!Number.isInteger(page) || page < 1 || page > numPages) {
+    throw new Error(`Page ${page} is out of range (document has ${numPages} pages).`);
+  }
+  const { image, caption } = await renderOne(doc, path.basename(file.realPath), page, numPages, dpi, format, PNG_SIZE_LIMIT);
+  return { image, caption };
+}
+
+/**
+ * Render several pages in one call (e.g. a scanned CV). Returns { pages: [{ image, caption }], note }.
+ * At most MAX_RENDER_PAGES pages and MULTI_PAGE_BUDGET bytes of images; the note says how to continue.
+ */
+export async function pdfRenderPages(inputPath, spec, dpi = 144, format = "auto") {
+  const file = resolveAllowedFile(inputPath, PDF_EXT);
+  const doc = await openPdfium(file);
+  const numPages = doc.getPageCount();
+  const wanted = parsePages(spec, numPages);
+  const name = path.basename(file.realPath);
+  const pngLimit = wanted.length === 1 ? PNG_SIZE_LIMIT : MULTI_PAGE_PNG_LIMIT;
+  const pages = [];
+  let total = 0;
+  let stoppedAt = null;
+  for (const n of wanted) {
+    if (pages.length >= MAX_RENDER_PAGES) {
+      stoppedAt = n;
+      break;
+    }
+    const r = await renderOne(doc, name, n, numPages, dpi, format, pngLimit);
+    if (pages.length > 0 && total + r.bytes > MULTI_PAGE_BUDGET) {
+      stoppedAt = n;
+      break;
+    }
+    total += r.bytes;
+    pages.push({ image: r.image, caption: r.caption });
+  }
+  let note = `${name} — rendered ${pages.length} of the ${wanted.length} requested page${wanted.length === 1 ? "" : "s"} (document has ${numPages}).`;
+  if (stoppedAt !== null) {
+    const rest = wanted.filter((p) => p >= stoppedAt);
+    const why = pages.length >= MAX_RENDER_PAGES ? `at most ${MAX_RENDER_PAGES} pages are rendered per call` : "the images reached the size limit for one call";
+    note += ` Stopped because ${why}. Continue with pages="${compactPages(rest)}".`;
+  }
+  return { pages, note };
+}
+
+/** [1,2,3,5,7,8] -> "1-3,5,7-8" */
+export function compactPages(list) {
+  const out = [];
+  for (let i = 0; i < list.length; ) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+    out.push(j > i ? `${list[i]}-${list[j]}` : String(list[i]));
+    i = j + 1;
+  }
+  return out.join(",");
 }
 
 function encodeJpeg(data, width, height) {

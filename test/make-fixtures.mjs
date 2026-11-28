@@ -29,6 +29,14 @@ for (const d of [allowed, path.join(allowed, "sub"), outside, sibling]) fs.mkdir
   fs.writeFileSync(path.join(allowed, "report.pdf"), await doc.save());
 }
 
+// 12-page PDF for multi-page rendering limits
+{
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= 12; i++) doc.addPage([300, 400]).drawText(`Page ${i}`, { x: 40, y: 340, size: 24, font });
+  fs.writeFileSync(path.join(allowed, "long.pdf"), await doc.save());
+}
+
 // "Scanned" PDF: one page that is only an image (no text layer)
 {
   const w = 400, h = 200;

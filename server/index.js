@@ -59,7 +59,7 @@ const instructions =
   "Access to local PDF, XLSX and DOCX files and images inside the user's allowed directories" +
   (roots.length ? ` (${roots.join("; ")})` : "") +
   ". Paths may be absolute or relative to an allowed directory. For PDFs: call pdf_info first, then pdf_read_text; " +
-  "if a page has no text layer (scanned), use pdf_render_page to view it. To look at a picture (JPG, JFIF, PNG, GIF, WebP, BMP, AVIF), " +
+  "if a page has no text layer (scanned), use pdf_render_page to view it (pages=\"1-4\" renders several at once). To look at a picture (JPG, JFIF, PNG, GIF, WebP, BMP, AVIF), " +
   "use image_read; there is no need to copy it anywhere first. For spreadsheets: call xlsx_info to see sheets " +
   "and used ranges, then xlsx_read_range or xlsx_search. For Word documents: docx_info for the outline, then docx_read_text, " +
   "docx_read_tables or docx_search. To change a workbook, batch all changes into one xlsx_edit call; it writes a NEW workbook by " +
@@ -129,20 +129,38 @@ function createServer() {
   server.registerTool(
     "pdf_render_page",
     {
-      title: "Render PDF page",
+      title: "Render PDF pages",
       description:
-        "Render one PDF page to an image so it can be viewed. Use for scanned pages, charts, diagrams, tables whose layout matters, or pages without a text layer.",
+        "Render PDF pages to images so they can be viewed. Use for scanned pages, charts, diagrams, tables whose layout matters, or pages without a text layer. " +
+        'Pass page for one page, or pages (e.g. "1-4") to render several in one call: up to 10 pages per call, and fewer if the images get large; ' +
+        "the result then says which pages to request next.",
       inputSchema: z.object({
         path: pathArg,
-        page: z.coerce.number().int().min(1).describe("1-based page number."),
+        page: z.coerce.number().int().min(1).optional().describe("1-based page number, to render one page."),
+        pages: z
+          .union([z.string(), z.number().int()])
+          .optional()
+          .describe('Several pages instead of page, 1-based: e.g. "1-4", "2,5,7-9", "3-" (to the end). At most 10 are rendered per call.'),
         dpi: z.coerce.number().min(36).max(400).optional().describe("Resolution (default 144). Longest side is capped at 2200 px."),
-        format: z.enum(["auto", "png", "jpeg"]).optional().describe('Image format (default "auto": PNG, or JPEG if the PNG would be very large).'),
+        format: z
+          .enum(["auto", "png", "jpeg"])
+          .optional()
+          .describe('Image format (default "auto": PNG, or JPEG if the PNG would be large; with several pages JPEG is chosen sooner).'),
       }),
       annotations: readOnly,
     },
-    wrap(async ({ path: p, page, dpi, format }) => {
-      const { image, caption } = await (await loadPdf()).pdfRenderPage(p, page, dpi ?? 144, format ?? "auto");
-      return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }, { type: "text", text: caption }] };
+    wrap(async ({ path: p, page, pages, dpi, format }) => {
+      if ((page === undefined) === (pages === undefined || pages === "")) throw new Error('Pass exactly one of "page" (one page) or "pages" (e.g. "1-4").');
+      const pdf = await loadPdf();
+      if (page !== undefined) {
+        const { image, caption } = await pdf.pdfRenderPage(p, page, dpi ?? 144, format ?? "auto");
+        return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }, { type: "text", text: caption }] };
+      }
+      const { pages: rendered, note } = await pdf.pdfRenderPages(p, pages, dpi ?? 144, format ?? "auto");
+      const content = [];
+      for (const r of rendered) content.push({ type: "text", text: r.caption }, { type: "image", data: r.image.data, mimeType: r.image.mimeType });
+      content.push({ type: "text", text: note });
+      return { content };
     })
   );
 

@@ -107,6 +107,36 @@ test("pdf_render_page returns a real image", async () => {
   assert.ok(bad.isError);
 });
 
+test("pdf_render_page: several pages in one call, with a limit and a continuation hint", async () => {
+  let r = await call("pdf_render_page", { path: "report.pdf", pages: "1-3", dpi: 72 });
+  assert.ok(!r.isError, text(r));
+  let imgs = r.content.filter((c) => c.type === "image");
+  assert.equal(imgs.length, 3);
+  // Each image is preceded by its caption, so pages cannot be mixed up.
+  assert.deepEqual(r.content.map((c) => c.type), ["text", "image", "text", "image", "text", "image", "text"]);
+  assert.match(r.content[0].text, /report\.pdf — page 1 of 3 \(612×792px/);
+  assert.match(r.content[4].text, /page 3 of 3/);
+  assert.match(r.content.at(-1).text, /rendered 3 of the 3 requested pages \(document has 3\)\.$/);
+  for (const img of imgs) assert.equal(PNG.sync.read(Buffer.from(img.data, "base64")).width, 612);
+
+  r = await call("pdf_render_page", { path: "report.pdf", pages: "3,1", format: "jpeg", dpi: 72 });
+  assert.deepEqual(r.content.filter((c) => c.type === "text").slice(0, 2).map((c) => /page (\d)/.exec(c.text)[1]), ["1", "3"]);
+  assert.ok(r.content.filter((c) => c.type === "image").every((i) => i.mimeType === "image/jpeg"));
+
+  r = await call("pdf_render_page", { path: "long.pdf", pages: "2-", dpi: 36 });
+  imgs = r.content.filter((c) => c.type === "image");
+  assert.equal(imgs.length, 10);
+  assert.match(r.content.at(-1).text, /rendered 10 of the 11 requested pages \(document has 12\)\. Stopped because at most 10 pages are rendered per call\. Continue with pages="12"\./);
+  r = await call("pdf_render_page", { path: "long.pdf", pages: 12, dpi: 36 });
+  assert.match(text(r), /page 12 of 12/);
+
+  for (const args of [{ path: "report.pdf" }, { path: "report.pdf", page: 1, pages: "1-2" }, { path: "report.pdf", pages: "4-5" }, { path: "report.pdf", pages: "x" }]) {
+    const bad = await call("pdf_render_page", args);
+    assert.ok(bad.isError, JSON.stringify(args));
+  }
+  assert.match(text(await call("pdf_render_page", { path: "report.pdf" })), /exactly one of "page".*or "pages"/);
+});
+
 /** Decode an image result and return { mimeType, width, height, px(x, y) -> [r, g, b, a] }. */
 async function decodeImage(r) {
   const img = r.content.find((c) => c.type === "image");
