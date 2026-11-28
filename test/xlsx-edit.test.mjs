@@ -432,6 +432,47 @@ test("a lock held by another live process blocks the edit; a stale lock is recov
   assert.ok(!fs.existsSync(lock));
 });
 
+test("a workbook open in Excel: overwriting fails fast with a clear message; a lock file alone gives a warning", async () => {
+  const file = path.join(allowed, "Hodnoceni uchazecu.xlsx");
+  fs.copyFileSync(path.join(allowed, "rich.xlsx"), file);
+  const owner = path.join(allowed, "~$Hodnoceni uchazecu.xlsx");
+  fs.writeFileSync(owner, "owner");
+  const editArgs = { path: "Hodnoceni uchazecu.xlsx", edits: [{ sheet: "Sheet1", cell: "A1", value: "x" }] };
+  try {
+    // Windows locks a workbook open in Excel against writing. A read-only file fails the
+    // same write probe, which lets this run on any OS (not as root, who can write anyway).
+    if (process.getuid?.() !== 0) {
+      fs.chmodSync(file, 0o444);
+      const before = sha(file);
+      const r = await edit({ ...editArgs, overwrite: true });
+      assert.ok(r.isError);
+      assert.match(text(r), /Cannot save over Hodnoceni uchazecu\.xlsx: it is open in Excel \(Excel's lock file ~\$Hodnoceni uchazecu\.xlsx is next to it\) or another program, or it is read-only\. Close the workbook in Excel and try again, or save the changes to a new file instead \(leave out overwrite\)\. Nothing was written\./);
+      assert.equal(sha(file), before);
+      noLitter(allowed);
+      // Saving to a new file still works while it is open.
+      const copy = await edit(editArgs);
+      assert.ok(!copy.isError, text(copy));
+      assert.match(text(copy), /Saved to new file: .*Hodnoceni uchazecu \(edited\)\.xlsx/);
+      assert.doesNotMatch(text(copy), /lock file/);
+      fs.chmodSync(file, 0o644);
+    }
+    // macOS does not lock open files: the save works, with a warning about Excel's copy.
+    const r = await edit({ ...editArgs, overwrite: true });
+    assert.ok(!r.isError, text(r));
+    assert.match(text(r), /Saved over the source file/);
+    assert.match(text(r), /Note: Excel's lock file ~\$Hodnoceni uchazecu\.xlsx is next to the workbook, so it may be open in Excel\./);
+    // Long names: Word-style owner files drop the first two characters.
+    fs.renameSync(owner, path.join(allowed, "~$dnoceni uchazecu.xlsx"));
+    assert.match(text(await edit({ ...editArgs, overwrite: true })), /lock file ~\$dnoceni uchazecu\.xlsx/);
+    fs.renameSync(path.join(allowed, "~$dnoceni uchazecu.xlsx"), owner);
+  } finally {
+    fs.chmodSync(file, 0o644);
+    for (const f of [owner, path.join(allowed, "Hodnoceni uchazecu (edited).xlsx")]) fs.rmSync(f, { force: true });
+  }
+  // Without a lock file there is no warning.
+  assert.doesNotMatch(text(await edit({ ...editArgs, overwrite: true })), /lock file/);
+});
+
 test("rows and cells without explicit r attributes are handled", async () => {
   const r = await edit({ path: "implicit.xlsx", output_path: "implicit-out.xlsx", edits: [{ sheet: "Data", cell: "A4", value: 4 }, { sheet: "Data", cell: "B2", value: 9 }] });
   assert.ok(!r.isError, text(r));

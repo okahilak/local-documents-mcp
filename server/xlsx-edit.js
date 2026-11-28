@@ -973,6 +973,60 @@ function planOutput(source, outputPath, overwrite) {
   return { target: out.path, overwritesSource: samePath(out.path, source.realPath), replacesExisting: out.exists };
 }
 
+// ---------- files open in Excel ----------
+
+/**
+ * Excel's owner ("lock") file for a workbook open in Excel: "~$" + the file name, or for
+ * long names "~$" + the name without its first two characters (as Word does).
+ */
+export function excelOwnerFile(target) {
+  const dir = path.dirname(target);
+  const name = path.basename(target);
+  for (const candidate of new Set([`~$${name}`, `~$${name.slice(2)}`])) {
+    const p = path.join(dir, candidate);
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch {}
+  }
+  return null;
+}
+
+function cannotReplace(target, code, detail) {
+  const owner = excelOwnerFile(target);
+  const why =
+    code === "EBUSY" || owner || process.platform === "win32"
+      ? `it is open in Excel${owner ? ` (Excel's lock file ${path.basename(owner)} is next to it)` : ""} or another program, or it is read-only`
+      : "it is read-only or locked by another program";
+  return new Error(
+    `Cannot save over ${path.basename(target)}: ${why}. Close the workbook in Excel and try again, or save the changes to a new file instead (leave out overwrite). Nothing was written.${detail ? ` (${detail})` : ""}`
+  );
+}
+
+/**
+ * Fail before doing any work if `target` cannot be replaced. On Windows, Excel keeps an
+ * open workbook locked against writing, so opening it for writing fails here exactly as
+ * the final rename would.
+ */
+function assertReplaceable(target) {
+  let fd;
+  try {
+    fd = fs.openSync(target, "r+");
+  } catch (err) {
+    if (["EBUSY", "EPERM", "EACCES"].includes(err.code)) throw cannotReplace(target, err.code, err.code);
+    if (err.code !== "ENOENT") throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** macOS does not lock open files: replacing works, but Excel still shows (and may save) its old copy. */
+function openInExcelNote(target) {
+  const owner = excelOwnerFile(target);
+  return owner
+    ? `Note: Excel's lock file ${path.basename(owner)} is next to the workbook, so it may be open in Excel. If it is, close it there without saving and open it again to see these changes; saving it in Excel would overwrite them.`
+    : null;
+}
+
 /** Write the new package to a temp file in the destination folder. */
 function commit(buffer, plan) {
   const dir = path.dirname(plan.target);
@@ -1018,12 +1072,12 @@ function finalize(tmp, plan, expectedHash) {
     try {
       fs.unlinkSync(tmp);
     } catch {}
-    if (err?.code === "EBUSY" || err?.code === "EPERM") throw new Error(`Could not write ${plan.target}: the file is locked (is it open in Excel?). ${err.message}`);
+    if (err?.code === "EBUSY" || err?.code === "EPERM" || err?.code === "EACCES") throw cannotReplace(plan.target, err.code, err.message);
     throw err;
   }
 }
 
-function describe(result, plan, source, extraNote) {
+function describe(result, plan, source, ...extraNotes) {
   const lines = [];
   const bySheet = new Map();
   for (const c of result.cells) bySheet.set(c.sheetName, (bySheet.get(c.sheetName) || 0) + 1);
@@ -1034,7 +1088,7 @@ function describe(result, plan, source, extraNote) {
   lines.push(`Package parts: ${result.untouched} of ${result.totalParts} copied byte-for-byte; modified: ${result.modified.join(", ") || "none"}${result.added.length ? `; added: ${result.added.join(", ")}` : ""}${result.removed.length ? `; removed: ${result.removed.join(", ")}` : ""}.`);
   lines.push(...result.notes);
   if (result.cells.length) lines.push("Formulas are not recalculated by this tool; the workbook is flagged so Excel recalculates everything when it is opened (cached values of other formulas may be stale until then).");
-  if (extraNote) lines.push(extraNote);
+  lines.push(...extraNotes.filter(Boolean));
   return lines.join("\n");
 }
 
@@ -1042,6 +1096,7 @@ export async function xlsxEdit(inputPath, edits, { outputPath, overwrite = false
   normalizeEdits(edits); // fail fast on malformed input
   const source = resolveAllowedFile(inputPath, EDIT_EXT);
   let plan = planOutput(source, outputPath, overwrite);
+  if (plan.replacesExisting) assertReplaceable(plan.target); // e.g. open in Excel on Windows: fail before any work
   return withFileLocks([source.realPath, ...(samePath(plan.target, source.realPath) ? [] : [plan.target])], async () => {
     for (let attempt = 0; ; attempt++) {
       const srcBuf = fs.readFileSync(source.realPath);
@@ -1067,7 +1122,7 @@ export async function xlsxEdit(inputPath, edits, { outputPath, overwrite = false
         }
         throw err;
       }
-      return describe(result, plan, source, note);
+      return describe(result, plan, source, note, plan.replacesExisting ? openInExcelNote(plan.target) : null);
     }
   });
 }

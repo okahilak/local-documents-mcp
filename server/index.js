@@ -265,7 +265,8 @@ function createServer() {
         "Each cell edit has exactly one of value / formula / clear. The workbook is edited surgically: only the affected XML elements change, " +
         "cell formatting is kept, and every unrelated part (charts, pivots, macros, add-ins, customXml, custom properties, styles) is copied byte-for-byte. " +
         "By default the result is saved as a NEW file next to the source; the original is only replaced with overwrite=true. " +
-        "If any edit is invalid, nothing is written. Formulas are stored, not evaluated; Excel recalculates on open.",
+        "If any edit is invalid, nothing is written. Formulas are stored, not evaluated; Excel recalculates on open. " +
+        "A workbook that is open in Excel cannot be saved over on Windows; save to a new file instead, or ask the user to close it first.",
       inputSchema: z.object({
         path: pathArg,
         edits: z

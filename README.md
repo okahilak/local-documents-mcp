@@ -91,6 +91,7 @@ All edits in one call are applied together: if any edit is invalid, nothing is w
 - **A PDF returns little or no text.** The PDF is probably scanned and has no text layer. Ask Claude to view the pages as images instead.
 - **"Unsupported file type".** Only `.pdf`, `.docx`, `.xlsx`, `.xlsm` and the image types listed above can be read. Save older `.doc` and `.xls` files in the newer format first, and HEIC photos as JPEG.
 - **"File is too large".** Files over 512 MB (images over 100 MB) are not opened.
+- **"Cannot save over … it is open in Excel".** On Windows, a workbook that is open in Excel cannot be replaced. Close it in Excel and try again, or let Claude save the changes as a new file (the default). On macOS the save works, but close the workbook in Excel without saving and reopen it, or Excel may overwrite the changes.
 - **An Excel edit was refused.** Edits are checked before anything is written. If one edit in a request is invalid (for example, a cell inside an array formula or data table), nothing is saved and the error explains why.
 
 Still stuck? [Open an issue](https://github.com/okahilak/local-documents-mcp/issues) with the error message and your operating system.
