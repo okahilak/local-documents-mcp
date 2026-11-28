@@ -13,7 +13,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { setAllowedDirectories } from "./paths.js";
-import { MAX_BATCH, MAX_LIST_ENTRIES, createFolder, listDirectory, moveEntries, renameEntry } from "./files.js";
+import { MAX_BATCH, MAX_LIST_ENTRIES, MAX_REMOVE, createFolder, listDirectory, moveEntries, removeEmptyFolders, renameEntry } from "./files.js";
 
 const VERSION = "1.0.0";
 const log = (...args) => console.error("[local-documents]", ...args);
@@ -100,7 +100,8 @@ const instructions =
   "default and never changes the original unless overwrite=true is passed; only do that when the user explicitly asks to modify the original. " +
   "To organise files and folders (any type), look first with list_directory (recursive=true for a whole tree), then use create_folder, " +
   "rename, move, or move_batch for many moves at once; these never overwrite " +
-  "or delete anything, and a failed move_batch is undone completely.";
+  "or delete anything, and a failed move_batch is undone completely. To clean up folders left empty afterwards, use remove_empty_folders; " +
+  "it removes only empty folders and never deletes a file.";
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const organiseAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
@@ -493,6 +494,31 @@ function createServer() {
       annotations: organiseAnnotations,
     },
     wrap(async ({ moves, create_folders }) => moveEntries(moves, { createFolders: create_folders ?? false }))
+  );
+
+  server.registerTool(
+    "remove_empty_folders",
+    {
+      title: "Remove empty folders",
+      description:
+        "Remove empty folders, e.g. ones left behind after moving files out of them. A folder is only removed if nothing is in it apart from the " +
+        "system files .DS_Store, Thumbs.db and desktop.ini (which are deleted with it); a folder containing any other file, a link, or (without " +
+        "include_subfolders) a subfolder is refused, with what is inside it. Files are never deleted. Folders are removed in order in ONE all-or-nothing " +
+        "call: if one cannot be removed, the ones removed before it are recreated. An allowed directory itself is never removed.",
+      inputSchema: z.object({
+        paths: z
+          .array(entryArg)
+          .min(1)
+          .max(MAX_REMOVE)
+          .describe('Folders to remove, e.g. ["Inbox/2023", "Old scans"].'),
+        include_subfolders: z
+          .boolean()
+          .optional()
+          .describe("Also remove empty subfolders, so a folder that holds only empty folders is removed with them (default false)."),
+      }),
+      annotations: { ...organiseAnnotations, destructiveHint: true },
+    },
+    wrap(async ({ paths, include_subfolders }) => removeEmptyFolders(paths, { includeSubfolders: include_subfolders ?? false }))
   );
 
   return mcp;

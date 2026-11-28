@@ -259,7 +259,7 @@ function rootOf(realPath) {
  * An allowed directory itself is never accepted.
  * Returns { path, stat (lstat), root }.
  */
-export function resolveAllowedEntry(input) {
+export function resolveAllowedEntry(input, { action = "moved or renamed" } = {}) {
   requireRoots();
   const p = checkInput(input, "Path");
   const candidates = path.isAbsolute(p) ? [path.resolve(p)] : allowedRoots.map((r) => path.resolve(r, p));
@@ -276,7 +276,7 @@ export function resolveAllowedEntry(input) {
       lastErr = err;
       continue;
     }
-    if (allowedRoots.some((r) => samePath(r, target))) throw new PathError(`An allowed directory itself cannot be moved or renamed: ${target}`);
+    if (allowedRoots.some((r) => samePath(r, target))) throw new PathError(`An allowed directory itself cannot be ${action}: ${target}`);
     const root = rootOf(path.dirname(target));
     if (!root) throw new PathError(deniedMessage(input));
     return { path: target, stat, root };

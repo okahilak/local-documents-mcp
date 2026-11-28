@@ -5,8 +5,9 @@
 //   - Both ends of every move are resolved through paths.js, so neither ".." nor
 //     symbolic links can reach outside the allowed directories. A link being moved is
 //     moved as a link; its target is never touched.
-//   - Nothing is ever overwritten or deleted. An existing destination is an error
-//     (except a case-only rename of the same entry).
+//   - Nothing is ever overwritten, and nothing is deleted except EMPTY folders (and the
+//     .DS_Store/Thumbs.db/desktop.ini system files in them) through removeEmptyFolders.
+//     An existing destination is an error (except a case-only rename of the same entry).
 //   - A batch is all-or-nothing: moves run in order, and if one fails, the moves
 //     already done are undone in reverse and the folders created for them removed.
 // Everything here is synchronous, so two tool calls can never interleave.
@@ -347,6 +348,98 @@ function undo(done) {
     for (const dir of removeFolders(d.created)) problems.push(`created folder left in place: ${dir}`);
   }
   return problems;
+}
+
+// ---------- remove_empty_folders ----------
+
+export const MAX_REMOVE = 1000;
+const MAX_REMOVE_SCAN = 10_000; // entries looked at under one folder
+// Files the OS creates by itself; they do not make a folder "not empty".
+const SYSTEM_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+
+/**
+ * What removing one folder involves, checked against the disk as it is now:
+ * { dir, folders (deepest first, `dir` last), systemFiles }. Throws if anything else is inside.
+ */
+function planRemoval(input, includeSubfolders) {
+  const entry = resolveAllowedEntry(input, { action: "removed" });
+  if (entry.stat.isSymbolicLink()) throw new PathError(`${entry.path} is a link, not a folder. Only empty folders can be removed.`);
+  if (!entry.stat.isDirectory()) throw new PathError(`${entry.path} is a file, not a folder. Files are never removed.`);
+  const folders = [];
+  const systemFiles = [];
+  const blockers = [];
+  let subfolders = 0;
+  let seen = 0;
+  const walk = (dir) => {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (++seen > MAX_REMOVE_SCAN) throw new PathError(`${entry.path} contains too many items to check (over ${MAX_REMOVE_SCAN}).`);
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) {
+        subfolders++;
+        if (includeSubfolders) walk(p);
+        else blockers.push(p);
+      } else if (d.isFile() && SYSTEM_FILES.has(d.name.toLowerCase())) systemFiles.push(p);
+      else blockers.push(p);
+    }
+    folders.push(dir); // after its contents, so folders are removed deepest first
+  };
+  walk(entry.path);
+  if (blockers.length) {
+    const shown = blockers.slice(0, 5).map((p) => path.relative(entry.path, p) + (fs.lstatSync(p).isDirectory() ? "/" : ""));
+    const more = blockers.length > shown.length ? ` and ${blockers.length - shown.length} more` : "";
+    const onlyFolders = !includeSubfolders && blockers.length === subfolders;
+    throw new PathError(
+      `${entry.path} is not empty: it contains ${shown.join(", ")}${more}. ` +
+        (onlyFolders ? "Pass include_subfolders=true to also remove empty subfolders." : "Only empty folders can be removed; move or keep what is inside.")
+    );
+  }
+  return { dir: entry.path, folders, systemFiles };
+}
+
+/**
+ * Remove empty folders, in order, as one transaction: each folder is checked against the
+ * disk as left by the ones before it, and if one fails, the folders already removed are
+ * created again. Nothing but empty folders and the system files in them is ever deleted;
+ * fs.rmdirSync itself refuses a folder that is not empty, so a file that appears after the
+ * check stops the removal instead of being deleted.
+ */
+export function removeEmptyFolders(paths, { includeSubfolders = false } = {}) {
+  if (!Array.isArray(paths) || paths.length === 0) throw new PathError("No folders given.");
+  if (paths.length > MAX_REMOVE) throw new PathError(`Too many folders (${paths.length}); the limit is ${MAX_REMOVE} per call.`);
+  const removed = []; // folders actually removed, in order
+  let systemFiles = 0;
+  for (const [i, input] of paths.entries()) {
+    try {
+      const plan = planRemoval(input, includeSubfolders);
+      assertFolderStillAllowed(path.dirname(plan.dir));
+      for (const f of plan.systemFiles) {
+        fs.unlinkSync(f);
+        systemFiles++;
+      }
+      for (const dir of plan.folders) {
+        fs.rmdirSync(dir);
+        removed.push(dir);
+      }
+    } catch (err) {
+      const label = paths.length > 1 ? `Folder ${i + 1} of ${paths.length} could not be removed` : "The folder could not be removed";
+      const reason = err.code === "ENOTEMPTY" || err.code === "EEXIST" ? "something was added to it while removing" : err.message;
+      const problems = [];
+      for (const dir of [...removed].reverse()) {
+        try {
+          fs.mkdirSync(dir);
+        } catch (e) {
+          if (e.code !== "EEXIST") problems.push(`could not recreate ${dir}: ${e.message}`);
+        }
+      }
+      let msg = `${label} (${input}): ${reason}`;
+      if (problems.length) msg += `\nRecreating the folders removed before it was incomplete:\n${problems.map((p) => "- " + p).join("\n")}`;
+      else msg += removed.length ? `\nThe ${removed.length} folder(s) removed before it were recreated; nothing was changed.` : "\nNothing was changed.";
+      throw new Error(msg);
+    }
+  }
+  let out = `Removed ${removed.length} empty folder${removed.length === 1 ? "" : "s"}:\n${removed.map((d) => "- " + d).join("\n")}`;
+  if (systemFiles) out += `\nAlso deleted ${systemFiles} system file${systemFiles === 1 ? "" : "s"} (.DS_Store, Thumbs.db or desktop.ini) inside them.`;
+  return out;
 }
 
 export function renameEntry(input, newName) {

@@ -45,10 +45,10 @@ const text = (r) => r.content.filter((c) => c.type === "text").map((c) => c.text
 
 test("lists the twelve read-only tools, xlsx_edit and the file-organising tools", async () => {
   const { tools } = await client.listTools();
-  const editing = ["xlsx_edit", "create_folder", "rename", "move", "move_batch"];
+  const editing = ["xlsx_edit", "create_folder", "rename", "move", "move_batch", "remove_empty_folders"];
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     "create_folder", "docx_info", "docx_read_tables", "docx_read_text", "docx_search", "image_read", "list_directory", "move", "move_batch",
-    "pdf_info", "pdf_read_text", "pdf_render_page", "rename", "xlsx_edit", "xlsx_info", "xlsx_read_range", "xlsx_search",
+    "pdf_info", "pdf_read_text", "pdf_render_page", "remove_empty_folders", "rename", "xlsx_edit", "xlsx_info", "xlsx_read_range", "xlsx_search",
   ]);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, !editing.includes(t.name), t.name);
 });

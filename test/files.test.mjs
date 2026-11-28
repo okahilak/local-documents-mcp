@@ -85,6 +85,75 @@ test("the organising tools are listed as writable but not destructive", async ()
   }
 });
 
+test("remove_empty_folders is listed as writable and destructive", async () => {
+  const { tools } = await client.listTools();
+  const t = tools.find((x) => x.name === "remove_empty_folders");
+  assert.equal(t.annotations.readOnlyHint, false);
+  assert.equal(t.annotations.destructiveHint, true);
+});
+
+test("remove_empty_folders: empty folders go, with their system files; anything else is refused", async () => {
+  fs.mkdirSync(at("Empty"));
+  fs.mkdirSync(at("Only junk"));
+  for (const f of [".DS_Store", "Thumbs.db", "desktop.ini"]) fs.writeFileSync(at("Only junk", f), "junk");
+  let t = await ok("remove_empty_folders", { paths: ["Empty", at("Only junk")] });
+  assert.match(t, /^Removed 2 empty folders:\n- .*Empty\n- .*Only junk\nAlso deleted 3 system files/);
+  assert.ok(!exists(at("Empty")) && !exists(at("Only junk")));
+
+  // Files, hidden files, links and subfolders all block removal, and nothing changes.
+  const before = snapshot(allowed);
+  await fails("remove_empty_folders", { paths: ["Inbox"] }, /Inbox is not empty: it contains (a\.pdf|b\.docx|deep\/|notes\.txt)(, (a\.pdf|b\.docx|deep\/|notes\.txt)){3}\. Only empty folders can be removed/);
+  fs.mkdirSync(at("Hidden"));
+  fs.writeFileSync(at("Hidden", ".localized"), "");
+  await fails("remove_empty_folders", { paths: ["Hidden"] }, /contains \.localized\. Only empty folders/);
+  fs.mkdirSync(at("Linked"));
+  fs.symlinkSync(path.join(outside, "secret.txt"), at("Linked", "link.txt"));
+  await fails("remove_empty_folders", { paths: ["Linked"] }, /contains link\.txt/);
+  fs.mkdirSync(at("Nested", "a", "b"), { recursive: true });
+  await fails("remove_empty_folders", { paths: ["Nested"] }, /contains a\/\. Pass include_subfolders=true/);
+  assert.deepEqual(snapshot(allowed), { ...before, "Hidden/": true, "Hidden/.localized": "", "Linked/": true, "Linked/link.txt": "-> " + path.join(outside, "secret.txt"), "Nested/": true, "Nested/a/": true, "Nested/a/b/": true });
+  assert.equal(fs.readFileSync(path.join(outside, "secret.txt"), "utf8"), "S");
+
+  // include_subfolders removes a tree of empty folders, deepest first.
+  fs.writeFileSync(at("Nested", "a", "Thumbs.db"), "");
+  t = await ok("remove_empty_folders", { paths: ["Nested"], include_subfolders: true });
+  assert.match(t, /Removed 3 empty folders:\n- .*Nested\/a\/b\n- .*Nested\/a\n- .*Nested\nAlso deleted 1 system file /);
+  // ...but not when a file is anywhere inside.
+  fs.mkdirSync(at("Tree", "x", "y"), { recursive: true });
+  fs.writeFileSync(at("Tree", "x", "y", "keep.pdf"), "K");
+  await fails("remove_empty_folders", { paths: ["Tree"], include_subfolders: true }, /Tree is not empty: it contains x\/y\/keep\.pdf\./);
+  assert.ok(exists(at("Tree", "x", "y", "keep.pdf")));
+});
+
+test("remove_empty_folders: all or nothing, in order, and never files, links, roots or outside folders", async () => {
+  fs.mkdirSync(at("One"));
+  fs.mkdirSync(at("Two", "inner"), { recursive: true });
+  fs.writeFileSync(at("Two", "inner", ".DS_Store"), "");
+  const before = snapshot(allowed);
+  // The third folder is not empty: the first two are recreated (system files are not).
+  const t = await fails("remove_empty_folders", { paths: ["One", "Two", "Inbox"], include_subfolders: true }, /Folder 3 of 3 could not be removed \(Inbox\): .*not empty/);
+  assert.match(t, /The 3 folder\(s\) removed before it were recreated; nothing was changed\./);
+  const { ["Two/inner/.DS_Store"]: _, ...expected } = before;
+  assert.deepEqual(snapshot(allowed), expected);
+
+  // Order matters, as in move_batch: a child first, then its now-empty parent.
+  fs.mkdirSync(at("P", "C"), { recursive: true });
+  await ok("remove_empty_folders", { paths: ["P/C", "P"] });
+  assert.ok(!exists(at("P")));
+
+  await fails("remove_empty_folders", { paths: ["Inbox/a.pdf"] }, /is a file, not a folder\. Files are never removed\./);
+  fs.symlinkSync(at("Archive"), at("link-to-archive"));
+  fs.symlinkSync(outside, at("link-outside"));
+  await fails("remove_empty_folders", { paths: ["link-to-archive"] }, /is a link, not a folder/);
+  await fails("remove_empty_folders", { paths: ["link-outside"] }, /is a link, not a folder/);
+  fs.mkdirSync(path.join(outside, "empty"));
+  for (const p of [path.join(outside, "empty"), "../outside/empty", "link-outside/empty"]) await fails("remove_empty_folders", { paths: [p] }, /Access denied|outside/);
+  assert.ok(exists(path.join(outside, "empty")));
+  await fails("remove_empty_folders", { paths: [allowed] }, /An allowed directory itself cannot be removed/);
+  await fails("remove_empty_folders", { paths: ["Missing"] }, /not found/);
+  assert.ok(!(await call("remove_empty_folders", { paths: [] })).ok);
+});
+
 test("list_directory: flat, recursive, hidden files, links and limits", async () => {
   fs.writeFileSync(at(".DS_Store"), "");
   fs.writeFileSync(at("Inbox", "file10.txt"), "1234567890");

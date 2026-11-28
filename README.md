@@ -12,7 +12,7 @@ Supports **macOS (Apple Silicon)** and **Windows (x64)**. No Python or separate 
 - **Work with Word documents:** Read text and tables, and search document contents.
 - **Read and edit Excel workbooks:** Inspect sheets, read cell ranges, search values, update cells and formulas, and add sheets.
 - **View images:** Look at photos, scanned certificates, ID copies and screenshots. Phone photos are turned upright, and large images are scaled down to a readable size.
-- **Organise files:** List directories, create folders, and move or rename files and folders individually or in batches.
+- **Organise files:** List directories, create folders, move or rename files and folders individually or in batches, and remove folders left empty.
 
 ### Example requests
 
@@ -22,7 +22,7 @@ Ask Claude to:
 - "Find every row in this workbook that mentions Helsinki."
 - "Read the tables from these Word documents."
 - "Update the prices in this Excel workbook and save a new copy."
-- "Create folders for each year and move these documents into the appropriate folders."
+- "Create folders for each year and move these documents into the appropriate folders, then remove the folders left empty."
 - "Show me page 5 of this PDF."
 - "Look at the passport photo in this applicant's folder and tell me the expiry date."
 
@@ -47,7 +47,7 @@ Local Documents is now ready to use. Start a new conversation and ask Claude to 
 
 - Excel edits are saved to a new file next to the original, named `<name> (edited).xlsx`, unless you ask for a different name. Existing files are overwritten only when explicitly requested.
 - Other workbook content, including charts, pivot tables, and macros, is preserved.
-- File organisation operations never overwrite or delete existing files.
+- File organisation operations never overwrite or delete files. The only thing that can be removed is an empty folder (`remove_empty_folders`), together with the system files `.DS_Store`, `Thumbs.db` and `desktop.ini` inside it; a folder with anything else in it is left alone.
 - Batch moves are transactional: if an operation fails, earlier changes are rolled back.
 
 ## Privacy
@@ -70,7 +70,7 @@ Local Documents processes files locally on your computer. It does not collect, s
 | Word | `docx_info`, `docx_read_text`, `docx_read_tables`, `docx_search` |
 | Excel | `xlsx_info`, `xlsx_read_range`, `xlsx_search`, `xlsx_edit` |
 | Images | `image_read` |
-| Files and folders | `list_directory`, `create_folder`, `rename`, `move`, `move_batch` |
+| Files and folders | `list_directory`, `create_folder`, `rename`, `move`, `move_batch`, `remove_empty_folders` |
 
 ### Excel editing
 
