@@ -160,6 +160,9 @@ export function encodeXstring(s) {
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]/g, (c) => `_x${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}_`);
 }
 
+/** ST_Xstring decoding (inverse of encodeXstring): _xHHHH_ → the character; _x005F_xHHHH_ → literal "_xHHHH_". */
+export const decodeXstring = (s) => s.replace(/_x([0-9A-Fa-f]{4})_/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
+
 // ---------- validation ----------
 
 /** Throws if `xml` is not well-formed (strict parser, namespaces checked). */

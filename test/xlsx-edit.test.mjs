@@ -435,11 +435,16 @@ test("a lock held by another live process blocks the edit; a stale lock is recov
 test("rows and cells without explicit r attributes are handled", async () => {
   const r = await edit({ path: "implicit.xlsx", output_path: "implicit-out.xlsx", edits: [{ sheet: "Data", cell: "A4", value: 4 }, { sheet: "Data", cell: "B2", value: 9 }] });
   assert.ok(!r.isError, text(r));
-  // ExcelJS cannot read implicit cell positions (neither source nor result), so check the XML.
-  assert.match(text(r), /semantic read-back check was skipped/);
+  // ExcelJS cannot read implicit cell positions (neither source nor result), so the
+  // built-in reader checks the edited cells instead of skipping the check.
+  assert.match(text(r), /ExcelJS cannot read this workbook .*read back with the built-in reader/);
   const xml = partText(path.join(allowed, "implicit-out.xlsx"), "xl/worksheets/sheet1.xml");
   assert.match(
     xml,
     /<sheetData><row r="1"><c><v>1<\/v><\/c><c><v>2<\/v><\/c><\/row><row r="2"><c r="A2"><v>3<\/v><\/c><c r="B2"><v>9<\/v><\/c><\/row><row r="4"><c r="A4"><v>4<\/v><\/c><\/row><row r="5"><c><v>5<\/v><\/c><\/row><\/sheetData>/
   );
+  const read = await call("xlsx_read_range", { path: "implicit-out.xlsx", sheet: "Data", range: "A1:B5" });
+  assert.ok(!read.isError, text(read));
+  assert.match(text(read), /built-in reader/);
+  assert.match(text(read), /\n1\t1\t2\n2\t3\t9\n3\t\t\n4\t4\t\n5\t5\t$/);
 });

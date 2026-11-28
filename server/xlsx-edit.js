@@ -5,7 +5,8 @@
 //     required workbook.xml, sharedStrings.xml, calcChain.xml, workbook.xml.rels and
 //     [Content_Types].xml). Inside those parts only the affected elements are rewritten.
 //   - Every other ZIP entry is copied as raw bytes (see ooxml/zip.js).
-//   - ExcelJS is never used to save; it is only used to read the result back as a check.
+//   - ExcelJS is never used to save; it is only used to read the result back as a check
+//     (or, for workbooks ExcelJS cannot read, the built-in reader in xlsx-reader.js).
 //
 // Safety: all edits are validated before anything is written; the result is written to a
 // temp file, re-read and validated, then atomically renamed into place. Writes are
@@ -18,23 +19,28 @@ import path from "node:path";
 import crypto from "node:crypto";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
-import { readZip, readEntry, writeZip } from "./ooxml/zip.js";
+import { readZip, readEntry } from "./ooxml/zip.js";
 import * as X from "./ooxml/xml.js";
-import { normalizeFormula, translateFormula, colToNum, numToCol } from "./ooxml/formula.js";
+import { normalizeFormula, translateFormula, numToCol } from "./ooxml/formula.js";
+import {
+  NS_MAIN,
+  NS_REL,
+  NS_PKG_REL,
+  REL,
+  Package,
+  inRange,
+  loadWorkbook,
+  parseCellRef,
+  parseRangeRef,
+  readRels,
+  partDir,
+  sheetTables,
+} from "./ooxml/package.js";
+import { countWorksheets, readWorkbook } from "./xlsx-reader.js";
 import { resolveAllowedFile, resolveAllowedOutput, assertOutputStillAllowed, samePath, PathError } from "./paths.js";
 
 const EDIT_EXT = [".xlsx", ".xlsm"];
 const MAX_EDITS = 10_000;
-const NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const NS_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
-const REL = {
-  officeDocument: NS_REL + "/officeDocument",
-  worksheet: NS_REL + "/worksheet",
-  sharedStrings: NS_REL + "/sharedStrings",
-  calcChain: NS_REL + "/calcChain",
-  table: NS_REL + "/table",
-};
 const CT_WORKSHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 const WORKBOOK_AFTER_CALCPR = ["oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst"];
 
@@ -42,155 +48,7 @@ const WORKBOOK_AFTER_CALCPR = ["oleSize", "customWorkbookViews", "pivotCaches", 
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
-function parseCellRef(ref, what = "cell") {
-  const m = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/.exec(String(ref ?? "").trim());
-  if (!m) throw new Error(`Invalid ${what} reference ${JSON.stringify(ref)}; use A1 style like "G3".`);
-  const col = colToNum(m[1]);
-  const row = parseInt(m[2], 10);
-  if (col < 1 || col > 16384 || row < 1 || row > 1048576) throw new Error(`${what} ${ref} is outside Excel's sheet limits.`);
-  return { row, col, ref: `${numToCol(col)}${row}` };
-}
-
-function parseRangeRef(ref) {
-  const [a, b] = String(ref).split(":");
-  const p = parseCellRef(a, "range");
-  const q = b ? parseCellRef(b, "range") : p;
-  return { r1: Math.min(p.row, q.row), c1: Math.min(p.col, q.col), r2: Math.max(p.row, q.row), c2: Math.max(p.col, q.col) };
-}
-
-const inRange = (g, row, col) => row >= g.r1 && row <= g.r2 && col >= g.c1 && col <= g.c2;
-
-function partDir(partName) {
-  return partName.includes("/") ? partName.slice(0, partName.lastIndexOf("/")) : "";
-}
-
-function relsPathFor(partName) {
-  const dir = partDir(partName);
-  const base = partName.slice(dir ? dir.length + 1 : 0);
-  return `${dir ? dir + "/" : ""}_rels/${base}.rels`;
-}
-
-function resolveTarget(fromPart, target) {
-  let t = target;
-  try {
-    t = decodeURI(target);
-  } catch {}
-  if (t.startsWith("/")) return path.posix.normalize(t.slice(1));
-  return path.posix.normalize(path.posix.join(partDir(fromPart), t));
-}
-
-// ---------- package access ----------
-
-class Package {
-  constructor(buf) {
-    this.zip = readZip(buf);
-    this.byName = new Map(this.zip.entries.map((e) => [e.name.toLowerCase(), e]));
-    this.texts = new Map(); // lower name -> current text (only parts we read)
-    this.changed = new Set(); // lower names modified
-    this.deleted = new Set();
-    this.additions = []; // { name, text }
-  }
-  has(name) {
-    const k = name.toLowerCase();
-    return (this.byName.has(k) && !this.deleted.has(k)) || this.additions.some((a) => a.name.toLowerCase() === k);
-  }
-  text(name) {
-    const k = name.toLowerCase();
-    if (this.texts.has(k)) return this.texts.get(k);
-    const e = this.byName.get(k);
-    if (!e) throw new Error(`Package part not found: ${name}`);
-    const raw = readEntry(e);
-    if ((raw[0] === 0xff && raw[1] === 0xfe) || (raw[0] === 0xfe && raw[1] === 0xff)) throw new Error(`Part ${name} is UTF-16 encoded, which is not supported for editing.`);
-    const s = raw.toString("utf8");
-    this.texts.set(k, s);
-    return s;
-  }
-  set(name, text) {
-    const k = name.toLowerCase();
-    const added = this.additions.find((a) => a.name.toLowerCase() === k);
-    if (added) added.text = text;
-    else this.changed.add(k);
-    this.texts.set(k, text);
-  }
-  add(name, text) {
-    if (this.has(name)) throw new Error(`Part already exists: ${name}`);
-    this.additions.push({ name, text });
-    this.texts.set(name.toLowerCase(), text);
-  }
-  remove(name) {
-    this.deleted.add(name.toLowerCase());
-  }
-  build() {
-    const changes = new Map();
-    for (const k of this.changed) changes.set(k, Buffer.from(this.texts.get(k), "utf8"));
-    for (const k of this.deleted) changes.set(k, null);
-    return writeZip(this.zip, changes, this.additions.map((a) => ({ name: a.name, data: Buffer.from(a.text, "utf8") })));
-  }
-  modifiedPartNames() {
-    return [...this.changed].filter((k) => !this.deleted.has(k)).map((k) => this.byName.get(k).name);
-  }
-}
-
-function readRels(pkg, partName) {
-  const rp = relsPathFor(partName);
-  if (!pkg.has(rp)) return { path: rp, rels: [] };
-  const xml = pkg.text(rp);
-  const root = X.rootElement(xml);
-  const rels = X.scanChildren(xml, root.openEnd, root.closeStart)
-    .filter((e) => e.local === "Relationship")
-    .map((e) => {
-      const a = X.parseAttrs(xml, e);
-      return { el: e, id: X.decodeEntities(X.getAttr(a, "Id") || ""), type: X.getAttr(a, "Type"), target: X.decodeEntities(X.getAttr(a, "Target") || ""), external: X.getAttr(a, "TargetMode") === "External" };
-    });
-  return { path: rp, rels };
-}
-
 // ---------- workbook model ----------
-
-function loadWorkbook(pkg) {
-  const pkgRels = readRels(pkg, "").rels; // package-level _rels/.rels
-  const office = pkgRels.find((r) => r.type === REL.officeDocument || r.type?.endsWith("/officeDocument"));
-  if (!office) throw new Error("Not a spreadsheet package: no officeDocument relationship.");
-  if (office.type.startsWith("http://purl.oclc.org/ooxml/")) throw new Error("Strict Open XML workbooks are not supported for editing.");
-  const wbPath = resolveTarget("", office.target);
-  const xml = pkg.text(wbPath);
-  const wbRoot = X.rootElement(xml);
-  if (wbRoot.local !== "workbook") throw new Error("The main document part is not a workbook.");
-  if (X.prefixFor(xml, wbRoot, NS_MAIN) === null) throw new Error("Unsupported workbook namespace (only Transitional SpreadsheetML is supported).");
-  const kids = X.scanChildren(xml, wbRoot.openEnd, wbRoot.closeStart);
-  const sheetsEl = kids.find((k) => k.local === "sheets");
-  if (!sheetsEl) throw new Error("Workbook has no <sheets> element.");
-  const wbRels = readRels(pkg, wbPath);
-  const relById = new Map(wbRels.rels.map((r) => [r.id, r]));
-  const sheets = X.scanChildren(xml, sheetsEl.openEnd, sheetsEl.closeStart)
-    .filter((e) => e.local === "sheet")
-    .map((e, index) => {
-      const a = X.parseAttrs(xml, e);
-      const rid = a.find((x) => x.name === "r:id" || /:id$/.test(x.name))?.value;
-      const rel = relById.get(X.decodeEntities(rid || ""));
-      return {
-        index,
-        name: X.decodeEntities(X.getAttr(a, "name") || ""),
-        sheetId: X.getAttr(a, "sheetId"),
-        rel,
-        isWorksheet: rel?.type === REL.worksheet,
-        path: rel && !rel.external ? resolveTarget(wbPath, rel.target) : null,
-      };
-    });
-  const workbookPr = kids.find((k) => k.local === "workbookPr");
-  const date1904 = workbookPr ? /^(1|true)$/.test(X.getAttr(X.parseAttrs(xml, workbookPr), "date1904") || "") : false;
-  const sstRel = wbRels.rels.find((r) => r.type === REL.sharedStrings);
-  const calcRel = wbRels.rels.find((r) => r.type === REL.calcChain);
-  return {
-    path: wbPath,
-    rels: wbRels,
-    sheets,
-    date1904,
-    sstPath: sstRel ? resolveTarget(wbPath, sstRel.target) : null,
-    calcChainPath: calcRel ? resolveTarget(wbPath, calcRel.target) : null,
-    calcChainRel: calcRel,
-  };
-}
 
 function findSheet(wb, name) {
   const s = String(name ?? "");
@@ -374,32 +232,6 @@ function scanFormulaCells(xml, rows) {
   return out;
 }
 
-function sheetTables(pkg, sheet) {
-  const { rels } = readRels(pkg, sheet.path);
-  const out = [];
-  for (const r of rels.filter((x) => x.type === REL.table && !x.external)) {
-    const p = resolveTarget(sheet.path, r.target);
-    if (!pkg.has(p)) continue;
-    const xml = pkg.text(p);
-    const root = X.rootElement(xml);
-    const a = X.parseAttrs(xml, root);
-    const ref = X.getAttr(a, "ref");
-    if (!ref) continue;
-    const hdr = X.getAttr(a, "headerRowCount");
-    out.push({
-      path: p,
-      name: X.decodeEntities(X.getAttr(a, "displayName") || X.getAttr(a, "name") || p),
-      range: parseRangeRef(ref),
-      headerRows: hdr === undefined ? 1 : parseInt(hdr, 10),
-      tableType: X.getAttr(a, "tableType"),
-    });
-  }
-  return out;
-}
-
-/** ST_Xstring decoding (inverse of X.encodeXstring) for attribute values. */
-const decodeXstring = (s) => s.replace(/_x([0-9A-Fa-f]{4})_/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
-
 function tableColumnEls(xml) {
   const root = X.rootElement(xml);
   const tcs = X.scanChildren(xml, root.openEnd, root.closeStart).find((k) => k.local === "tableColumns");
@@ -408,7 +240,7 @@ function tableColumnEls(xml) {
     .filter((k) => k.local === "tableColumn")
     .map((el) => {
       const attrs = X.parseAttrs(xml, el);
-      return { el, attrs, name: decodeXstring(X.decodeEntities(X.getAttr(attrs, "name") || "")) };
+      return { el, attrs, name: X.decodeXstring(X.decodeEntities(X.getAttr(attrs, "name") || "")) };
     });
 }
 
@@ -963,45 +795,76 @@ async function validateOutput(outBuf, srcBuf, result) {
   // 3. An independent ZIP implementation with CRC checks on all entries.
   const jz = await JSZip.loadAsync(outBuf, { checkCRC32: true });
   await Promise.all(Object.values(jz.files).filter((f) => !f.dir).map((f) => f.async("uint8array")));
-  // 4. Semantic read-back with ExcelJS (read-only use). If ExcelJS cannot read the
-  //    source either, skip this step rather than block the edit.
-  const readBook = async (buf) => {
+  // 4. Semantic read-back of every edited cell. ExcelJS is preferred because it is an
+  //    independent reader. If it cannot read this kind of workbook at all (it fails on the
+  //    source as well, or misses worksheets), the built-in reader checks the cells instead.
+  const excel = await readWithExcelJS(outBuf);
+  if (excel.book) {
+    checkCells(result, (sheetName, ref) => {
+      const ws = excel.book.worksheets.find((w) => w.name.toLowerCase() === sheetName.toLowerCase());
+      return ws ? fromExcelJS(ws.getCell(ref).value) : undefined;
+    });
+    return null;
+  }
+  const source = await readWithExcelJS(srcBuf);
+  if (source.book) throw new Error(`Validation failed: the edited workbook could not be read back (${excel.problem}). Nothing was written.`);
+  const book = readWorkbook(outBuf);
+  checkCells(result, (sheetName, ref) => {
+    const ws = book.sheets.find((w) => w.name.toLowerCase() === sheetName.toLowerCase());
+    if (!ws) return undefined;
+    const { row, col } = parseCellRef(ref);
+    const raw = ws.rawCell(row, col);
+    return raw ? { value: raw.value, number: raw.number, formula: raw.formula } : { value: null };
+  });
+  return `ExcelJS cannot read this workbook (${excel.problem}), so the edited cells were read back with the built-in reader instead (ZIP and XML checks passed).`;
+}
+
+/** { book } if ExcelJS reads every worksheet of `buf`, else { problem }. */
+async function readWithExcelJS(buf) {
+  try {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
-    return wb;
-  };
-  let book;
-  try {
-    book = await readBook(outBuf);
+    const expected = countWorksheets(buf);
+    if (expected !== null && wb.worksheets.length < expected) return { problem: `it found ${wb.worksheets.length} of the ${expected} worksheets` };
+    return { book: wb };
   } catch (err) {
-    try {
-      await readBook(srcBuf);
-    } catch {
-      return "ExcelJS cannot read this workbook type, so the semantic read-back check was skipped (ZIP and XML checks passed).";
-    }
-    throw new Error(`Validation failed: the edited workbook could not be read back (${err.message}). Nothing was written.`);
+    return { problem: err?.message || String(err) };
   }
+}
+
+/** An ExcelJS cell value in the shape the built-in reader uses: { value, number?, formula? }. */
+function fromExcelJS(v) {
+  if (v && typeof v === "object" && !(v instanceof Date)) {
+    if (typeof v.formula === "string") return { value: v.result ?? null, formula: v.formula.replace(/^=/, "") };
+    if (Array.isArray(v.richText)) return { value: v.richText.map((r) => r.text).join("") };
+  }
+  return { value: v ?? null };
+}
+
+/** Compare every edited cell with what a reader returns for it; `lookup` gives undefined for a missing sheet. */
+function checkCells(result, lookup) {
   for (const c of result.cells) {
-    const ws = book.worksheets.find((w) => w.name.toLowerCase() === c.sheetName.toLowerCase());
-    if (!ws) throw new Error(`Validation failed: sheet ${c.sheetName} missing after edit.`);
-    const v = ws.getCell(c.pos.ref).value;
+    const got = lookup(c.sheetName, c.pos.ref);
+    if (got === undefined) throw new Error(`Validation failed: sheet ${c.sheetName} missing after edit.`);
+    const v = got.value;
     const ok =
       c.kind === "clear"
-        ? v === null || v === undefined || v === ""
+        ? (v === null || v === undefined || v === "") && !got.formula
         : c.kind === "formula"
-          ? v && typeof v === "object" && (v.formula || "").replace(/^=/, "") === c.value
-          : c.kind === "string"
-            ? (typeof v === "string" ? v : v?.richText?.map((r) => r.text).join("")) === c.value
-            : c.kind === "boolean"
+          ? got.formula === c.value
+          : got.formula
+            ? false
+            : c.kind === "string"
               ? v === c.value
-              : c.kind === "number"
-                ? v === c.value || (v instanceof Date && typeof c.value === "number")
-                : c.kind === "date"
-                  ? v instanceof Date || typeof v === "number"
-                  : false;
-    if (!ok) throw new Error(`Validation failed: ${c.sheetName}!${c.pos.ref} reads back as ${JSON.stringify(v)} after the edit. Nothing was written.`);
+              : c.kind === "boolean"
+                ? v === c.value
+                : c.kind === "number"
+                  ? v === c.value || (v instanceof Date && (got.number === undefined || got.number === c.value))
+                  : c.kind === "date"
+                    ? v instanceof Date || typeof v === "number"
+                    : false;
+    if (!ok) throw new Error(`Validation failed: ${c.sheetName}!${c.pos.ref} reads back as ${JSON.stringify(got.formula ? { formula: got.formula } : v)} after the edit. Nothing was written.`);
   }
-  return null;
 }
 
 // ---------- locking ----------

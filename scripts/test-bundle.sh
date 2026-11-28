@@ -37,4 +37,4 @@ console.log("engines load in isolation: pdf (DOMMatrix/ImageData/Path2D installe
 
 # 3. Full test suite against the isolated bundle.
 "$NODE_BIN" test/make-fixtures.mjs > /dev/null 2>&1
-SERVER_ENTRY="$T/ext/server/index.js" "$NODE_BIN" --test test/e2e.test.mjs test/negotiation.test.mjs test/pdfjs-paths.test.mjs test/xlsx-edit.test.mjs
+SERVER_ENTRY="$T/ext/server/index.js" "$NODE_BIN" --test test/e2e.test.mjs test/negotiation.test.mjs test/pdfjs-paths.test.mjs test/xlsx-edit.test.mjs test/xlsx-reader.test.mjs
