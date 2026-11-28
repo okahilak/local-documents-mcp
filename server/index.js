@@ -15,7 +15,7 @@ import { z } from "zod";
 import { setAllowedDirectories } from "./paths.js";
 import { MAX_BATCH, MAX_LIST_ENTRIES, MAX_REMOVE, createFolder, listDirectory, moveEntries, removeEmptyFolders, renameEntry } from "./files.js";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const log = (...args) => console.error("[local-documents]", ...args);
 
 // ---------- diagnostics ----------
