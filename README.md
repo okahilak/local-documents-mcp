@@ -1,8 +1,8 @@
 # Local Documents
 
-**Work with local PDF, Word, and Excel files directly from Claude Desktop.**
+**Work with local PDF, Word, and Excel files and images directly from Claude Desktop.**
 
-Local Documents is a Claude Desktop extension that lets Claude read documents, search Word and Excel files, edit Excel workbooks, and organise files and folders on your computer.
+Local Documents is a Claude Desktop extension that lets Claude read documents, view images, search Word and Excel files, edit Excel workbooks, and organise files and folders on your computer.
 
 Supports **macOS (Apple Silicon)** and **Windows (x64)**. No Python or separate document-processing software required.
 
@@ -11,6 +11,7 @@ Supports **macOS (Apple Silicon)** and **Windows (x64)**. No Python or separate 
 - **Read PDFs:** Extract text, inspect document details, and render individual pages as images (useful for scanned pages, charts and diagrams).
 - **Work with Word documents:** Read text and tables, and search document contents.
 - **Read and edit Excel workbooks:** Inspect sheets, read cell ranges, search values, update cells and formulas, and add sheets.
+- **View images:** Look at photos, scanned certificates, ID copies and screenshots. Phone photos are turned upright, and large images are scaled down to a readable size.
 - **Organise files:** List directories, create folders, and move or rename files and folders individually or in batches.
 
 ### Example requests
@@ -23,6 +24,7 @@ Ask Claude to:
 - "Update the prices in this Excel workbook and save a new copy."
 - "Create folders for each year and move these documents into the appropriate folders."
 - "Show me page 5 of this PDF."
+- "Look at the passport photo in this applicant's folder and tell me the expiry date."
 
 ## Installation
 
@@ -57,6 +59,7 @@ Local Documents processes files locally on your computer. It does not collect, s
 - **PDF** (`.pdf`): text is read from the existing text layer; there is no OCR. Scanned pages can be viewed with `pdf_render_page`.
 - **Word** (`.docx`): the older `.doc` format is not supported.
 - **Excel** (`.xlsx`, `.xlsm`): the older `.xls` format is not supported. Formulas are stored, not calculated; Excel recalculates them when the file is opened.
+- **Images** (`.jpg`, `.jpeg`, `.jfif`, `.png`, `.gif`, `.webp`, `.bmp`, `.avif`): images are shown to Claude scaled to at most 2200 pixels on the longest side (1600 by default), and only the first frame of an animated GIF is shown. HEIC (the iPhone photo format) and TIFF are not supported.
 - Searching works within one Word or Excel file at a time; there is no search across files or within PDFs.
 
 ## Available tools
@@ -66,6 +69,7 @@ Local Documents processes files locally on your computer. It does not collect, s
 | PDF | `pdf_info`, `pdf_read_text`, `pdf_render_page` |
 | Word | `docx_info`, `docx_read_text`, `docx_read_tables`, `docx_search` |
 | Excel | `xlsx_info`, `xlsx_read_range`, `xlsx_search`, `xlsx_edit` |
+| Images | `image_read` |
 | Files and folders | `list_directory`, `create_folder`, `rename`, `move`, `move_batch` |
 
 ### Excel editing
@@ -85,8 +89,8 @@ All edits in one call are applied together: if any edit is invalid, nothing is w
 - **"Access denied: … resolves outside the allowed directories."** The file or folder isn't inside one of your allowed folders. Add its folder under **Allowed folders** in the extension's settings. Shortcuts and symbolic links that point outside the allowed folders are also blocked.
 - **"Permission denied" on macOS.** macOS may be blocking Claude from folders such as Documents, Desktop or Downloads. Allow access in **System Settings → Privacy & Security → Files and Folders** (or **Full Disk Access**) for Claude.
 - **A PDF returns little or no text.** The PDF is probably scanned and has no text layer. Ask Claude to view the pages as images instead.
-- **"Unsupported file type".** Only `.pdf`, `.docx`, `.xlsx` and `.xlsm` can be read. Save older `.doc` and `.xls` files in the newer format first.
-- **"File is too large".** Files over 512 MB are not opened.
+- **"Unsupported file type".** Only `.pdf`, `.docx`, `.xlsx`, `.xlsm` and the image types listed above can be read. Save older `.doc` and `.xls` files in the newer format first, and HEIC photos as JPEG.
+- **"File is too large".** Files over 512 MB (images over 100 MB) are not opened.
 - **An Excel edit was refused.** Edits are checked before anything is written. If one edit in a request is invalid (for example, a cell inside an array formula or data table), nothing is saved and the error explains why.
 
 Still stuck? [Open an issue](https://github.com/okahilak/local-documents-mcp/issues) with the error message and your operating system.

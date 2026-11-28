@@ -51,14 +51,16 @@ const loadPdf = lazy("PDF", () => import("./pdf.js"));
 const loadXlsx = lazy("XLSX", () => import("./xlsx.js"));
 const loadDocx = lazy("DOCX", () => import("./docx.js"));
 const loadXlsxEdit = lazy("XLSX editing", () => import("./xlsx-edit.js"));
+const loadImage = lazy("image", () => import("./image.js"));
 
 // ---------- server ----------
 
 const instructions =
-  "Access to local PDF, XLSX and DOCX files inside the user's allowed directories" +
+  "Access to local PDF, XLSX and DOCX files and images inside the user's allowed directories" +
   (roots.length ? ` (${roots.join("; ")})` : "") +
   ". Paths may be absolute or relative to an allowed directory. For PDFs: call pdf_info first, then pdf_read_text; " +
-  "if a page has no text layer (scanned), use pdf_render_page to view it. For spreadsheets: call xlsx_info to see sheets " +
+  "if a page has no text layer (scanned), use pdf_render_page to view it. To look at a picture (JPG, JFIF, PNG, GIF, WebP, BMP, AVIF), " +
+  "use image_read; there is no need to copy it anywhere first. For spreadsheets: call xlsx_info to see sheets " +
   "and used ranges, then xlsx_read_range or xlsx_search. For Word documents: docx_info for the outline, then docx_read_text, " +
   "docx_read_tables or docx_search. To change a workbook, batch all changes into one xlsx_edit call; it writes a NEW workbook by " +
   "default and never changes the original unless overwrite=true is passed; only do that when the user explicitly asks to modify the original. " +
@@ -140,6 +142,33 @@ function createServer() {
     },
     wrap(async ({ path: p, page, dpi, format }) => {
       const { image, caption } = await (await loadPdf()).pdfRenderPage(p, page, dpi ?? 144, format ?? "auto");
+      return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }, { type: "text", text: caption }] };
+    })
+  );
+
+  server.registerTool(
+    "image_read",
+    {
+      title: "View image",
+      description:
+        "Open an image file so it can be viewed: JPG/JPEG/JFIF, PNG, GIF (first frame), WebP, BMP or AVIF, e.g. photos, scanned certificates, " +
+        "ID or passport copies and screenshots. Phone photos are turned upright using their EXIF orientation. Large images are scaled down " +
+        "to max_size; the caption gives the original size. HEIC and TIFF are not supported.",
+      inputSchema: z.object({
+        path: pathArg,
+        max_size: z.coerce
+          .number()
+          .int()
+          .min(64)
+          .max(2200)
+          .optional()
+          .describe("Longest side of the returned image in pixels (default 1600, max 2200). Use a larger value to read small text."),
+        format: z.enum(["auto", "png", "jpeg"]).optional().describe('Image format (default "auto": JPEG for photos, PNG otherwise unless very large).'),
+      }),
+      annotations: readOnly,
+    },
+    wrap(async ({ path: p, max_size, format }) => {
+      const { image, caption } = await (await loadImage()).imageRead(p, { maxSize: max_size ?? 1600, format: format ?? "auto" });
       return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }, { type: "text", text: caption }] };
     })
   );

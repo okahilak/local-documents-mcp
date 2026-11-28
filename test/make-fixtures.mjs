@@ -78,3 +78,4 @@ try {
 fs.writeFileSync(path.join(allowed, "notes.txt"), "not a pdf");
 console.log("fixtures in", root);
 await import("./make-docx-fixture.mjs");
+await import("./make-image-fixtures.mjs");

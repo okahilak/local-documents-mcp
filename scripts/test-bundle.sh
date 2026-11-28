@@ -31,7 +31,8 @@ const pdf = await import(ext + "/server/pdf.js");
 for (const g of ["DOMMatrix", "ImageData", "Path2D"]) if (typeof globalThis[g] !== "function") throw new Error(g + " missing");
 await import(ext + "/server/xlsx.js");
 await import(ext + "/server/docx.js");
-console.log("engines load in isolation: pdf (DOMMatrix/ImageData/Path2D installed), xlsx, docx");
+await import(ext + "/server/image.js");
+console.log("engines load in isolation: pdf (DOMMatrix/ImageData/Path2D installed), xlsx, docx, image");
 ' "$T/ext")
 
 # 3. Full test suite against the isolated bundle.

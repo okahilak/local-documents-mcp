@@ -18,7 +18,7 @@ Examples of issues that are in scope:
 
 - Accessing, creating, moving or modifying files outside the allowed folders (including via `..`, symbolic links or Windows junctions)
 - Overwriting or deleting files when the tool promises not to
-- Crashes or code execution triggered by a crafted PDF, Word or Excel file
+- Crashes or code execution triggered by a crafted PDF, Word, Excel or image file
 
 ## Supported versions
 

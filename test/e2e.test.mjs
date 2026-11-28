@@ -12,6 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { connectLikeClaude } from "./claude-like-client.mjs";
 import { PNG } from "pngjs";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fx = path.join(here, "fixtures");
@@ -42,11 +43,11 @@ after(async () => client?.close());
 const call = (name, args) => client.callTool({ name, arguments: args });
 const text = (r) => r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
-test("lists the eleven read-only tools, xlsx_edit and the file-organising tools", async () => {
+test("lists the twelve read-only tools, xlsx_edit and the file-organising tools", async () => {
   const { tools } = await client.listTools();
   const editing = ["xlsx_edit", "create_folder", "rename", "move", "move_batch"];
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    "create_folder", "docx_info", "docx_read_tables", "docx_read_text", "docx_search", "list_directory", "move", "move_batch",
+    "create_folder", "docx_info", "docx_read_tables", "docx_read_text", "docx_search", "image_read", "list_directory", "move", "move_batch",
     "pdf_info", "pdf_read_text", "pdf_render_page", "rename", "xlsx_edit", "xlsx_info", "xlsx_read_range", "xlsx_search",
   ]);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, !editing.includes(t.name), t.name);
@@ -104,6 +105,93 @@ test("pdf_render_page returns a real image", async () => {
   assert.equal(Buffer.from(jimg.data, "base64").subarray(0, 2).toString("hex"), "ffd8");
   const bad = await call("pdf_render_page", { path: "report.pdf", page: 4 });
   assert.ok(bad.isError);
+});
+
+/** Decode an image result and return { mimeType, width, height, px(x, y) -> [r, g, b, a] }. */
+async function decodeImage(r) {
+  const img = r.content.find((c) => c.type === "image");
+  assert.ok(img, "expected an image block");
+  const decoded = await loadImage(Buffer.from(img.data, "base64"));
+  const cv = createCanvas(decoded.width, decoded.height);
+  cv.getContext("2d").drawImage(decoded, 0, 0);
+  const data = cv.getContext("2d").getImageData(0, 0, decoded.width, decoded.height).data;
+  const px = (x, y) => Array.from(data.subarray((y * decoded.width + x) * 4, (y * decoded.width + x) * 4 + 4));
+  return { mimeType: img.mimeType, width: decoded.width, height: decoded.height, px };
+}
+const isRed = ([r, g, b]) => r > 200 && g < 60 && b < 60;
+const isWhite = ([r, g, b]) => r > 240 && g > 240 && b > 240;
+
+test("image_read: a large photo is scaled down and stays JPEG", async () => {
+  let r = await call("image_read", { path: "images/photo.jpg" });
+  assert.ok(!r.isError, text(r));
+  let im = await decodeImage(r);
+  assert.equal(im.mimeType, "image/jpeg");
+  assert.deepEqual([im.width, im.height], [1600, 1067]);
+  assert.ok(isRed(im.px(100, 500)) && isWhite(im.px(1500, 500)));
+  assert.match(text(r), /photo\.jpg — 3000×2000px JPEG, .*; shown scaled down to 1600×1067px image\/jpeg/);
+  assert.match(text(r), /larger max_size/);
+
+  r = await call("image_read", { path: path.join(allowed, "images", "photo.jpg"), max_size: 2200 });
+  im = await decodeImage(r);
+  assert.deepEqual([im.width, im.height], [2200, 1467]);
+  assert.doesNotMatch(text(r), /larger max_size/);
+
+  r = await call("image_read", { path: "images/photo.jpg", max_size: 300, format: "png" });
+  im = await decodeImage(r);
+  assert.equal(im.mimeType, "image/png");
+  assert.deepEqual([im.width, im.height], [300, 200]);
+
+  for (const max_size of [10, 5000]) assert.ok((await call("image_read", { path: "images/photo.jpg", max_size })).isError, `max_size ${max_size}`);
+});
+
+test("image_read: EXIF orientation turns a phone photo upright (.jfif)", async () => {
+  const r = await call("image_read", { path: "images/PASSPORT.jfif" });
+  assert.ok(!r.isError, text(r));
+  const im = await decodeImage(r);
+  // Stored 400×200 with the left half red; orientation 6 rotates it 90° clockwise.
+  assert.deepEqual([im.width, im.height], [200, 400]);
+  assert.ok(isRed(im.px(100, 50)), `top should be red, got ${im.px(100, 50)}`);
+  assert.ok(isWhite(im.px(100, 350)), `bottom should be white, got ${im.px(100, 350)}`);
+  assert.match(text(r), /shown at full size/);
+});
+
+test("image_read: PNG, WebP, GIF and BMP; transparency is kept in PNG and flattened on white in JPEG", async () => {
+  let im = await decodeImage(await call("image_read", { path: "images/transparent.png" }));
+  assert.equal(im.mimeType, "image/png");
+  assert.ok(isRed(im.px(10, 50)));
+  assert.equal(im.px(250, 50)[3], 0, "right half should stay transparent");
+  im = await decodeImage(await call("image_read", { path: "images/transparent.png", format: "jpeg" }));
+  assert.equal(im.mimeType, "image/jpeg");
+  assert.ok(isWhite(im.px(250, 50)), `transparent area should become white, got ${im.px(250, 50)}`);
+
+  for (const [file, w, h] of [["scan.webp", 300, 100], ["pixel.gif", 1, 1], ["tiny.bmp", 2, 1], ["really-a-png.jpg", 200, 100]]) {
+    const r = await call("image_read", { path: `images/${file}` });
+    assert.ok(!r.isError, `${file}: ${text(r)}`);
+    im = await decodeImage(r);
+    assert.equal(im.mimeType, "image/png", file);
+    assert.deepEqual([im.width, im.height], [w, h], file);
+    assert.ok(isRed(im.px(0, 0)), `${file} top-left should be red, got ${im.px(0, 0)}`);
+  }
+  assert.match(text(await call("image_read", { path: "images/really-a-png.jpg" })), /200×100px PNG/);
+});
+
+test("image_read: clear errors for HEIC, damaged, empty and non-image files", async () => {
+  for (const p of ["images/IMG_0001.HEIC", "images/renamed-heic.jpg"]) {
+    const r = await call("image_read", { path: p });
+    assert.ok(r.isError, p);
+    assert.match(text(r), /HEIC.*export the photo as JPEG/, p);
+  }
+  let r = await call("image_read", { path: "images/broken.png" });
+  assert.ok(r.isError);
+  assert.match(text(r), /Could not decode the image \(PNG\)/);
+  r = await call("image_read", { path: "images/empty.jpg" });
+  assert.ok(r.isError);
+  assert.match(text(r), /empty/);
+  r = await call("image_read", { path: "report.pdf" });
+  assert.ok(r.isError);
+  assert.match(text(r), /Unsupported file type/);
+  r = await call("image_read", { path: "images/missing.png" });
+  assert.ok(r.isError);
 });
 
 test("xlsx_info", async () => {
@@ -252,6 +340,11 @@ test("security: rejects paths outside allowed directories", async () => {
     }
     const r = await call("pdf_render_page", { path: p, page: 1 });
     assert.ok(r.isError, `render should reject ${p}`);
+  }
+  for (const p of [path.join(fx, "outside", "secret.png"), "../outside/secret.png", "link-dir/secret.png", "images/link-to-secret.png"]) {
+    const r = await call("image_read", { path: p });
+    assert.ok(r.isError, `image_read should reject ${p}`);
+    assert.match(text(r), /Access denied/, p);
   }
   for (const p of [path.join(fx, "outside", "secret.xlsx"), "link-dir/secret.xlsx", "../outside/secret.xlsx"]) {
     for (const [tool, extra] of [["xlsx_info", {}], ["xlsx_read_range", { sheet: "Sales", range: "A1" }], ["xlsx_search", { query: "a" }]]) {

@@ -4,8 +4,8 @@
   "name": "local-documents",
   "display_name": "Local Documents",
   "version": "1.0.0",
-  "description": "Read PDF, Word and Excel files, edit Excel workbooks, and organise files and folders — only inside folders you choose.",
-  "long_description": "Local Documents works only with files inside the folders you choose during setup. It cannot read or change anything outside them.\n\n- **PDF**: Extract text, inspect document details, and render pages as images, including scanned pages.\n- **Word (.docx)**: Read text and tables, inspect document structure, and search for content.\n- **Excel (.xlsx, .xlsm)**: Read and search spreadsheets, inspect formulas, and edit cell values, formulas and worksheets.\n- **File organisation**: Browse folders, create folders, and move or rename files and folders, individually or in batches.\n\n**Designed to protect your files**\n\n- Excel edits are saved to a new workbook by default. The original is overwritten only when you explicitly ask for it.\n- Unrelated workbook content, including charts, pivot tables and macros, is preserved.\n- Moving and renaming never overwrites or deletes existing files. If a batch move fails partway, completed moves are rolled back.\n- Access is restricted to your selected folders, with protection against symbolic links and path traversal.\n\nSupports macOS (Apple Silicon) and Windows (x64). No Python, Microsoft Office or other external applications required.",
+  "description": "Read PDF, Word and Excel files, view images, edit Excel workbooks, and organise files and folders — only inside folders you choose.",
+  "long_description": "Local Documents works only with files inside the folders you choose during setup. It cannot read or change anything outside them.\n\n- **PDF**: Extract text, inspect document details, and render pages as images, including scanned pages.\n- **Word (.docx)**: Read text and tables, inspect document structure, and search for content.\n- **Excel (.xlsx, .xlsm)**: Read and search spreadsheets, inspect formulas, and edit cell values, formulas and worksheets.\n- **Images**: View photos, scans and screenshots (JPG, JFIF, PNG, GIF, WebP, BMP, AVIF), turned upright and scaled to a readable size.\n- **File organisation**: Browse folders, create folders, and move or rename files and folders, individually or in batches.\n\n**Designed to protect your files**\n\n- Excel edits are saved to a new workbook by default. The original is overwritten only when you explicitly ask for it.\n- Unrelated workbook content, including charts, pivot tables and macros, is preserved.\n- Moving and renaming never overwrites or deletes existing files. If a batch move fails partway, completed moves are rolled back.\n- Access is restricted to your selected folders, with protection against symbolic links and path traversal.\n\nSupports macOS (Apple Silicon) and Windows (x64). No Python, Microsoft Office or other external applications required.",
   "author": {
     "name": "okahilak",
     "url": "https://github.com/okahilak"
@@ -45,6 +45,10 @@
     {
       "name": "pdf_render_page",
       "description": "Render a PDF page to an image (for scanned or visual pages)."
+    },
+    {
+      "name": "image_read",
+      "description": "View an image file (JPG, JFIF, PNG, GIF, WebP, BMP, AVIF), turned upright and scaled to a readable size."
     },
     {
       "name": "xlsx_info",
@@ -109,6 +113,8 @@
     "files",
     "docx",
     "word",
+    "image",
+    "photo",
     "edit",
     "organise",
     "move",
@@ -129,7 +135,7 @@
     "allowed_directories": {
       "type": "directory",
       "title": "Allowed folders",
-      "description": "Folders Claude may access, including subfolders. Claude can read supported documents, edit Excel workbooks, and organise files within these folders only.",
+      "description": "Folders Claude may access, including subfolders. Claude can read supported documents and images, edit Excel workbooks, and organise files within these folders only.",
       "multiple": true,
       "required": true,
       "default": [
