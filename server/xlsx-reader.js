@@ -60,6 +60,22 @@ export function isDateFormat(code) {
   return /[dmyhs]/i.test(stripped) && !/^general$/i.test(stripped.trim());
 }
 
+/** True if number format `id` displays dates/times; `custom` maps custom format ids to their codes. */
+export function numFmtIsDate(id, custom) {
+  return custom.has(id) ? isDateFormat(custom.get(id)) : BUILTIN_DATE_FORMATS.has(id);
+}
+
+/** Custom number formats of a styles part: Map(numFmtId -> formatCode). */
+export function customNumFmts(xml, styleSheetKids) {
+  const custom = new Map();
+  for (const f of children(xml, styleSheetKids.find((k) => k.local === "numFmts"))) {
+    if (f.local !== "numFmt") continue;
+    const a = attrsOf(xml, f);
+    custom.set(parseInt(a("numFmtId"), 10), a("formatCode"));
+  }
+  return custom;
+}
+
 /** Excel serial number → Date (UTC), the same conversion ExcelJS uses. */
 export function serialToDate(serial, date1904) {
   return new Date(Math.round((serial + (date1904 ? 1462 : 0) - 25569) * 86400000));
@@ -78,18 +94,10 @@ function loadDateStyles(pkg, wb) {
   if (!wb.stylesPath || !pkg.has(wb.stylesPath)) return [];
   const xml = pkg.text(wb.stylesPath);
   const kids = children(xml, X.rootElement(xml));
-  const custom = new Map();
-  for (const f of children(xml, kids.find((k) => k.local === "numFmts"))) {
-    if (f.local !== "numFmt") continue;
-    const a = attrsOf(xml, f);
-    custom.set(parseInt(a("numFmtId"), 10), a("formatCode"));
-  }
+  const custom = customNumFmts(xml, kids);
   return children(xml, kids.find((k) => k.local === "cellXfs"))
     .filter((x) => x.local === "xf")
-    .map((xf) => {
-      const id = parseInt(attrsOf(xml, xf)("numFmtId") || "0", 10);
-      return custom.has(id) ? isDateFormat(custom.get(id)) : BUILTIN_DATE_FORMATS.has(id);
-    });
+    .map((xf) => numFmtIsDate(parseInt(attrsOf(xml, xf)("numFmtId") || "0", 10), custom));
 }
 
 function loadDefinedNames(pkg, wb) {

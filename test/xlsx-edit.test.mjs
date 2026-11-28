@@ -191,6 +191,72 @@ test("value types, shared strings and inline strings", async () => {
   assert.equal((await load(n)).getWorksheet("Data").getCell("B1").value, "inline & text");
 });
 
+test("dates get a date format when their cell has none; the rest of the cell's style is kept", async () => {
+  const src = path.join(allowed, "rich.xlsx");
+  const out = path.join(allowed, "dates.xlsx");
+  const r = await edit({
+    path: "rich.xlsx",
+    output_path: "dates.xlsx",
+    edits: [
+      { sheet: "Summary", cell: "B2", value: { date: "2026-11-28" } }, // new cell, no style
+      { sheet: "Summary", cell: "B3", value: { date: "2026-11-29" } }, // same base style: same new xf
+      { sheet: "Summary", cell: "B4", value: { date: "2026-11-28T14:30" } }, // with a time
+      { sheet: "Sheet1", cell: "B8", value: { date: "2026-01-01" } }, // inherits row 8's bold font
+      { sheet: "Sheet1", cell: "E3", value: { date: "2026-12-24" } }, // already yyyy-mm-dd: unchanged
+      { sheet: "Sheet1", cell: "C3", value: 5 }, // numbers are not touched
+    ],
+  });
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), /Gave 4 date cell\(s\) Excel's short date format, since their format did not show dates/);
+  assert.match(text(r), /modified: .*xl\/styles\.xml/);
+
+  const styleOf = (sheetPart, ref) => {
+    const m = new RegExp(`<c r="${ref}"(?: s="(\\d+)")?[ >/]`).exec(partText(out, sheetPart));
+    assert.ok(m, ref);
+    return m[1] === undefined ? 0 : +m[1];
+  };
+  const xfsOf = (file) => [...partText(file, "xl/styles.xml").match(/<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/)[1].matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+  const before = xfsOf(src);
+  const after = xfsOf(out);
+  assert.deepEqual(after.slice(0, before.length), before, "existing styles are unchanged");
+  assert.equal(after.length, before.length + 3, "one new style each: plain date, date-time, bold date");
+  assert.match(partText(out, "xl/styles.xml"), new RegExp(`<cellXfs count="${after.length}"`));
+  const attr = (xf, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(xf)?.[1];
+
+  const b2 = styleOf("xl/worksheets/sheet2.xml", "B2");
+  assert.equal(styleOf("xl/worksheets/sheet2.xml", "B3"), b2);
+  assert.equal(attr(after[b2], "numFmtId"), "14");
+  assert.equal(attr(after[b2], "applyNumberFormat"), "1");
+  assert.equal(attr(after[b2], "fontId"), attr(before[0], "fontId"));
+  assert.equal(attr(after[styleOf("xl/worksheets/sheet2.xml", "B4")], "numFmtId"), "22");
+
+  const row8Style = +/<row r="8"[^>]*\ss="(\d+)"/.exec(partText(src, "xl/worksheets/sheet1.xml"))[1];
+  const b8 = after[styleOf("xl/worksheets/sheet1.xml", "B8")];
+  assert.equal(attr(b8, "numFmtId"), "14");
+  assert.equal(attr(b8, "fontId"), attr(before[row8Style], "fontId"), "the bold font is kept");
+  assert.notEqual(attr(b8, "fontId"), attr(before[0], "fontId"));
+
+  const e3 = /<c r="E3" s="(\d+)"/.exec(partText(src, "xl/worksheets/sheet1.xml"))[1];
+  assert.equal(styleOf("xl/worksheets/sheet1.xml", "E3"), +e3, "a cell that already shows dates keeps its style");
+
+  // Both readers show the new cells as dates.
+  const wb = await load(out);
+  assert.ok(wb.getWorksheet("Summary").getCell("B2").value instanceof Date);
+  assert.equal(wb.getWorksheet("Summary").getCell("B4").value.toISOString(), "2026-11-28T14:30:00.000Z");
+  const grid = text(await call("xlsx_read_range", { path: "dates.xlsx", sheet: "Summary", range: "B2:B4" }));
+  assert.match(grid, /\n2\t2026-11-28\n3\t2026-11-29\n4\t2026-11-28T14:30:00Z$/);
+
+  // Editing the result again reuses the style added the first time.
+  const again = await edit({ path: "dates.xlsx", output_path: "dates2.xlsx", edits: [{ sheet: "Summary", cell: "C2", value: { date: "2027-01-01" } }] });
+  assert.ok(!again.isError, text(again));
+  assert.equal(xfsOf(path.join(allowed, "dates2.xlsx")).length, after.length);
+
+  // No date edits, or only already-formatted ones: styles.xml is not touched.
+  const plain = await edit({ path: "rich.xlsx", output_path: "dates3.xlsx", edits: [{ sheet: "Sheet1", cell: "E4", value: { date: "2026-12-31" } }] });
+  assert.doesNotMatch(text(plain), /styles\.xml|short date/);
+  await assertUntouched(src, path.join(allowed, "dates3.xlsx"), ["xl/worksheets/sheet1.xml", "xl/workbook.xml"]);
+});
+
 test("formulas: stored without cached value, escaped, and flagged for recalculation", async () => {
   const r = await edit({
     path: "rich.xlsx",

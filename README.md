@@ -76,7 +76,7 @@ Local Documents processes files locally on your computer. It does not collect, s
 
 `xlsx_edit` supports:
 
-- Setting cell values and formulas
+- Setting cell values and formulas. A date written to a cell that isn't formatted as a date gets Excel's short date format, which follows the regional settings of whoever opens the file; the cell's other formatting is kept.
 - Clearing cells
 - Adding worksheets
 - Renaming Excel table columns (setting a table's header cell also updates the table's column name)

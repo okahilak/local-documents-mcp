@@ -36,7 +36,7 @@ import {
   partDir,
   sheetTables,
 } from "./ooxml/package.js";
-import { countWorksheets, readWorkbook } from "./xlsx-reader.js";
+import { countWorksheets, customNumFmts, numFmtIsDate, readWorkbook } from "./xlsx-reader.js";
 import { resolveAllowedFile, resolveAllowedOutput, assertOutputStillAllowed, samePath, PathError } from "./paths.js";
 
 const EDIT_EXT = [".xlsx", ".xlsm"];
@@ -127,6 +127,80 @@ function addSheet(pkg, wb, name) {
   const sheet = { index: wb.sheets.length, name, sheetId: String(sheetId), rel: { id: rId, type: REL.worksheet }, isWorksheet: true, path: partName, added: true };
   wb.sheets.push(sheet);
   return sheet;
+}
+
+// ---------- cell styles (number formats for dates) ----------
+
+// Excel's built-in date formats. They follow the reader's regional settings
+// (e.g. 28.11.2026 in Czech, 11/28/2026 in US English), as when a date is typed into Excel.
+const NUMFMT_SHORT_DATE = 14;
+const NUMFMT_SHORT_DATE_TIME = 22;
+
+/**
+ * Gives date cells a date format when their style has none, the way Excel does when a
+ * date is typed into a General cell. A cell's style (font, fill, borders, alignment) is
+ * kept: its <xf> is copied with only the number format changed, reusing an identical
+ * existing <xf> if there is one. New <xf> elements are appended to cellXfs on finalize().
+ */
+class CellStyles {
+  constructor(pkg, stylesPath) {
+    this.pkg = pkg;
+    this.path = stylesPath;
+    this.loaded = false;
+    this.pending = []; // texts of new <xf> elements
+    this.byKey = new Map(); // "style|numFmtId" -> style index
+    this.converted = 0;
+  }
+  load() {
+    if (this.loaded) return;
+    const xml = this.pkg.text(this.path);
+    const root = X.rootElement(xml);
+    const kids = root.selfClosing ? [] : X.scanChildren(xml, root.openEnd, root.closeStart);
+    this.custom = customNumFmts(xml, kids);
+    this.cellXfs = kids.find((k) => k.local === "cellXfs");
+    this.xfs = this.cellXfs && !this.cellXfs.selfClosing ? X.scanChildren(xml, this.cellXfs.openEnd, this.cellXfs.closeStart).filter((e) => e.local === "xf") : [];
+    this.xfTexts = this.xfs.map((e) => xml.slice(e.start, e.end));
+    this.loaded = true;
+  }
+  /** Style index (string) for a date cell whose current style index is `s`. */
+  dateStyle(s, withTime) {
+    this.load();
+    if (!this.cellXfs || this.cellXfs.selfClosing || !this.xfs.length) return s; // nothing to copy from
+    const i = /^\d+$/.test(s ?? "") && +s < this.xfs.length ? +s : 0;
+    const xml = this.pkg.text(this.path);
+    const xf = this.xfs[i];
+    const fmt = parseInt(X.getAttr(X.parseAttrs(xml, xf), "numFmtId") || "0", 10);
+    if (numFmtIsDate(fmt, this.custom)) return s; // already shows a date or time
+    const want = withTime ? NUMFMT_SHORT_DATE_TIME : NUMFMT_SHORT_DATE;
+    const key = `${i}|${want}`;
+    if (!this.byKey.has(key)) {
+      let attrs = X.setAttr(X.parseAttrs(xml, xf), "numFmtId", String(want));
+      attrs = X.setAttr(attrs, "applyNumberFormat", "1");
+      const text = X.startTag(xf.name, attrs, xf.selfClosing) + (xf.selfClosing ? "" : xml.slice(xf.openEnd, xf.end));
+      let index = this.xfTexts.indexOf(text);
+      if (index < 0) {
+        index = this.pending.indexOf(text);
+        if (index >= 0) index += this.xfs.length;
+        else {
+          this.pending.push(text);
+          index = this.xfs.length + this.pending.length - 1;
+        }
+      }
+      this.byKey.set(key, String(index));
+    }
+    this.converted++;
+    return this.byKey.get(key);
+  }
+  finalize() {
+    if (!this.pending.length) return false;
+    const xml = this.pkg.text(this.path);
+    const el = this.cellXfs;
+    let attrs = X.parseAttrs(xml, el);
+    attrs = X.setAttr(attrs, "count", String(this.xfs.length + this.pending.length));
+    const body = xml.slice(el.openEnd, el.closeStart) + this.pending.join("");
+    this.pkg.set(this.path, xml.slice(0, el.start) + X.startTag(el.name, attrs) + body + xml.slice(el.closeStart));
+    return true;
+  }
 }
 
 // ---------- shared strings ----------
@@ -314,7 +388,7 @@ function renameTableColumns(pkg, wb, sheet, table, edits) {
  * Apply cell edits to one worksheet part. Returns notes and cells whose formulas were
  * removed (for calcChain cleanup).
  */
-function editWorksheet(pkg, wb, sheet, cellEdits, sst) {
+function editWorksheet(pkg, wb, sheet, cellEdits, sst, styles) {
   let xml = pkg.text(sheet.path);
   const root = X.rootElement(xml);
   if (root.local !== "worksheet") throw new Error(`Part ${sheet.path} is not a worksheet.`);
@@ -424,7 +498,7 @@ function editWorksheet(pkg, wb, sheet, cellEdits, sst) {
   }
   const formulasRemoved = [];
   const cName = X.withPrefix(sd.name, "c");
-  const ctxFor = (r) => ({ cName, sheet, wb, sst, formulaAt, fRewrites, formulasRemoved, rowStyle: r });
+  const ctxFor = (r) => ({ cName, sheet, wb, sst, styles, formulaAt, fRewrites, formulasRemoved, rowStyle: r });
 
   // --- Rebuild sheetData: untouched rows are copied verbatim.
   const rowNum = (r) => parseInt(X.getAttr(X.parseAttrs(xml, r), "r"), 10);
@@ -566,9 +640,15 @@ function buildCell(existing, edit, ctx, inheritedStyle) {
     case "number":
       inner = `<${child("v")}>${numberText(edit.value)}</${child("v")}>`;
       break;
-    case "date":
+    case "date": {
       inner = `<${child("v")}>${numberText(excelSerial(edit.value, wb.date1904))}</${child("v")}>`;
+      if (ctx.styles) {
+        const current = X.getAttr(attrs, "s");
+        const s = ctx.styles.dateStyle(current, /[T ]/.test(edit.value));
+        if (s !== current) attrs = s === "0" ? X.removeAttrs(attrs, ["s"]) : X.setAttr(attrs, "s", s, "r");
+      }
       break;
+    }
     case "boolean":
       attrs = placeT(attrs, "b");
       inner = `<${child("v")}>${edit.value ? 1 : 0}</${child("v")}>`;
@@ -747,14 +827,21 @@ export function applyEdits(srcBuf, edits) {
     perSheet.get(sheet).set(c.pos.ref, c);
   }
   const sst = wb.sstPath && pkg.has(wb.sstPath) ? new SharedStrings(pkg, wb.sstPath) : null;
+  const styles = wb.stylesPath && pkg.has(wb.stylesPath) ? new CellStyles(pkg, wb.stylesPath) : null;
   const removals = [];
   for (const [sheet, map] of perSheet) {
-    const res = editWorksheet(pkg, wb, sheet, [...map.values()], sst);
+    const res = editWorksheet(pkg, wb, sheet, [...map.values()], sst, styles);
     notes.push(...res.notes);
     for (const ref of res.formulasRemoved) removals.push({ sheetId: sheet.sheetId, ref });
   }
   const sstChanged = sst ? sst.finalize() : false;
   if (sstChanged) notes.push(`Added ${sst.pending.length} new shared string(s).`);
+  if (styles?.converted) {
+    styles.finalize();
+    notes.push(`Gave ${styles.converted} date cell(s) Excel's short date format, since their format did not show dates (the rest of their formatting is kept).`);
+  } else if (!styles && cells.some((c) => c.kind === "date")) {
+    notes.push("This workbook has no styles part, so date cells are stored as Excel date numbers without a date format.");
+  }
   const pruned = pruneCalcChain(pkg, wb, removals);
   if (pruned) notes.push(`Removed ${pruned} stale calculation-chain entr${pruned === 1 ? "y" : "ies"} for cells that no longer contain formulas.`);
   if (cells.length) ensureFullCalcOnLoad(pkg, wb);

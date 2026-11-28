@@ -314,7 +314,7 @@ function createServer() {
   const cellEdit = z.strictObject({
     sheet: z.string().describe("Sheet name (case-insensitive) or 1-based index as a string."),
     cell: z.string().describe('Single cell in A1 style, e.g. "G3".'),
-    value: cellValue.optional().describe('New value: number, string, boolean, null (clears) or {"date": "YYYY-MM-DD"}. Strings are always text, even if they start with "=".'),
+    value: cellValue.optional().describe('New value: number, string, boolean, null (clears) or {"date": "YYYY-MM-DD"} (a cell that is not formatted as a date gets Excel\'s regional short date format). Strings are always text, even if they start with "=".'),
     formula: z.string().optional().describe('Formula in English Excel syntax, with or without the leading "=", e.g. "COUNTA(Sheet1!A:A)".'),
     clear: z.literal(true).optional().describe("Clear the cell's value/formula (its formatting is kept)."),
   });
