@@ -26,16 +26,23 @@ const attrsOf = (xml, el) => {
   const a = X.parseAttrs(xml, el);
   return (name) => {
     const v = X.getAttr(a, name);
-    return v === undefined ? undefined : X.decodeEntities(v);
+    // XML attribute-value normalization: literal line breaks and tabs become spaces
+    // (character references such as &#10; are kept).
+    return v === undefined ? undefined : X.decodeEntities(v.replace(/\r\n|[\r\n\t]/g, " "));
   };
 };
+
+// XML end-of-line handling: a literal CR LF or lone CR in the document means LF, as every
+// conforming parser (and Excel) reads it. Only a character reference (&#13;) is a real CR.
+const normalizeNewlines = (s) => s.replace(/\r\n?/g, "\n");
+const decodeText = (s) => X.decodeEntities(normalizeNewlines(s));
 
 /** Text content of an element: entities decoded, CDATA kept, nested tags dropped. */
 function innerText(xml, el) {
   if (!el || el.selfClosing) return "";
   const raw = xml.slice(el.openEnd, el.closeStart);
-  if (!raw.includes("<")) return X.decodeEntities(raw);
-  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<[^>]*>|([^<]+)/g, (m, cdata, text) => cdata ?? (text ? X.decodeEntities(text) : ""));
+  if (!raw.includes("<")) return decodeText(raw);
+  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<[^>]*>|([^<]+)/g, (m, cdata, text) => (cdata !== undefined ? normalizeNewlines(cdata) : text ? decodeText(text) : ""));
 }
 
 /** Plain text of a shared-string item or inline string: <t>, or rich-text runs <r><t>; phonetic runs skipped. */
@@ -121,7 +128,7 @@ function loadCoreProperties(pkg) {
   const xml = pkg.text(p);
   const get = (local) => {
     const m = new RegExp(`<(?:[\\w.-]+:)?${local}\\b[^>]*?(?<!/)>([\\s\\S]*?)</(?:[\\w.-]+:)?${local}>`).exec(xml);
-    return m ? X.decodeEntities(m[1]).trim() || undefined : undefined;
+    return m ? decodeText(m[1]).trim() || undefined : undefined;
   };
   const date = (s) => {
     const d = s ? new Date(s) : null;

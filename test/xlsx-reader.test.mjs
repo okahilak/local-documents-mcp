@@ -39,6 +39,21 @@ async function withUnresolvableDrawing(buf, sheetPart) {
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
 
+/**
+ * Worksheet relationships with absolute targets ("/xl/tables/table1.xml"), as written by
+ * openpyxl-based tools. Valid OPC, but ExcelJS looks tables up by "../tables/table1.xml"
+ * and throws "Cannot read properties of undefined (reading 'name')". This is the failure
+ * seen with real workbooks.
+ */
+async function withAbsoluteTargets(buf) {
+  const zip = await JSZip.loadAsync(buf);
+  for (const name of Object.keys(zip.files).filter((n) => /^xl\/worksheets\/_rels\/[^/]+\.rels$/.test(n))) {
+    const xml = await zip.file(name).async("string");
+    zip.file(name, xml.replace(/Target="\.\.\/([^"]+)"/g, 'Target="/xl/$1"'));
+  }
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
 /** Worksheet parts named other than sheetN.xml (valid OPC; ExcelJS then loads no sheets). */
 async function withRenamedSheetParts(buf) {
   const zip = await JSZip.loadAsync(buf);
@@ -109,11 +124,13 @@ before(async () => {
   fs.writeFileSync(at("rich.xlsx"), rich);
   fs.writeFileSync(at("rich-drawing.xlsx"), await withUnresolvableDrawing(rich, "xl/worksheets/sheet2.xml"));
   fs.writeFileSync(at("rich-renamed.xlsx"), await withRenamedSheetParts(rich));
+  fs.writeFileSync(at("rich-absolute.xlsx"), await withAbsoluteTargets(rich));
 });
 
 // ---------- the fixtures really defeat ExcelJS ----------
 
-test("fixtures: ExcelJS throws on the unresolvable drawing and loads no sheets from renamed parts", async () => {
+test("fixtures: ExcelJS throws on absolute targets and the unresolvable drawing, and loads no sheets from renamed parts", async () => {
+  await assert.rejects(excelJsLoad(fs.readFileSync(at("rich-absolute.xlsx"))), /Cannot read properties of undefined \(reading 'name'\)/);
   await assert.rejects(excelJsLoad(fs.readFileSync(at("rich-drawing.xlsx"))), /Cannot read properties of undefined \(reading 'anchors'\)/);
   assert.equal((await excelJsLoad(fs.readFileSync(at("rich-renamed.xlsx")))).worksheets.length, 0);
   assert.equal((await excelJsLoad(fs.readFileSync(at("rich.xlsx")))).worksheets.length, 4);
@@ -124,12 +141,12 @@ test("fixtures: ExcelJS throws on the unresolvable drawing and loads no sheets f
 /** Drop the parts of a tool's output that legitimately differ between the copies. */
 const normalize = (s) =>
   s
-    .replace(/rich(-drawing|-renamed)?\.xlsx/g, "rich.xlsx")
+    .replace(/rich(-drawing|-renamed|-absolute)?\.xlsx/g, "rich.xlsx")
     .split("\n")
     .filter((l) => !/built-in reader/.test(l))
     .join("\n");
 
-for (const variant of ["rich-drawing.xlsx", "rich-renamed.xlsx"]) {
+for (const variant of ["rich-absolute.xlsx", "rich-drawing.xlsx", "rich-renamed.xlsx"]) {
   test(`parity: ${variant} reads exactly like the original`, async () => {
     const info = JSON.parse(await xlsxInfo(at(variant)));
     const orig = JSON.parse(await xlsxInfo(at("rich.xlsx")));
@@ -176,6 +193,7 @@ test("reader: value types, rich text, escapes, dates and number formats", async 
     `<c r="C1" t="s"><v>2</v></c>`,
     `<c r="D1" t="s"><v>3</v></c>`,
     `<c r="E1" t="inlineStr"><is><t>inline</t></is></c>`,
+    `<c r="F1" t="inlineStr"><is><t>Výška\r\n(cm)\rx&#13;&#10;y</t></is></c>`,
     `<c r="A2"><v>42</v></c>`,
     `<c r="B2"><v>0.1</v></c>`,
     `<c r="C2" t="b"><v>1</v></c>`,
@@ -191,7 +209,7 @@ test("reader: value types, rich text, escapes, dates and number formats", async 
     `<c r="C4"><f>SUM(A1:A3)</f></c>`, // formula without a cached value
     `<c r="D4" s="1"/>`, // style only: not a value
   ];
-  const buf = await makePackage({ sheets: [{ name: "Typy", xml: `<sheetData><row r="1">${cells.slice(0, 5).join("")}</row><row r="2">${cells.slice(5, 10).join("")}</row><row r="3">${cells.slice(10, 15).join("")}</row><row r="4">${cells.slice(15).join("")}</row></sheetData>` }], sst, styles, prefix: "x" });
+  const buf = await makePackage({ sheets: [{ name: "Typy", xml: `<sheetData><row r="1">${cells.slice(0, 6).join("")}</row><row r="2">${cells.slice(6, 11).join("")}</row><row r="3">${cells.slice(11, 16).join("")}</row><row r="4">${cells.slice(16).join("")}</row></sheetData>` }], sst, styles, prefix: "x" });
   const book = readWorkbook(buf);
   const ws = book.sheets[0];
   const v = (r, c) => ws.rawCell(r, c)?.value;
@@ -200,6 +218,7 @@ test("reader: value types, rich text, escapes, dates and number formats", async 
   assert.equal(v(1, 3), "line\r\nbreak & <tag> _x0041_");
   assert.equal(v(1, 4), "cdata <kept>");
   assert.equal(v(1, 5), "inline");
+  assert.equal(v(1, 6), "Výška\n(cm)\nx\r\ny", "literal line breaks read as LF, as by any XML parser; &#13; stays a CR");
   assert.equal(v(2, 1), 42);
   assert.equal(v(2, 2), 0.1);
   assert.equal(v(2, 3), true);
@@ -215,7 +234,7 @@ test("reader: value types, rich text, escapes, dates and number formats", async 
   assert.deepEqual(ws.rawCell(4, 2), { value: "xy", formula: '"x"&"y"' });
   assert.deepEqual(ws.rawCell(4, 3), { value: null, formula: "SUM(A1:A3)" });
   assert.equal(ws.rawCell(4, 4), null);
-  assert.deepEqual({ ...ws.info(), tables: undefined }, { rows: 4, cols: 5, dimensions: undefined, rowsWithData: 4, merges: 0, tables: undefined });
+  assert.deepEqual({ ...ws.info(), tables: undefined }, { rows: 4, cols: 6, dimensions: undefined, rowsWithData: 4, merges: 0, tables: undefined });
 });
 
 test("reader: date formats are recognised the way Excel displays them", () => {
@@ -263,7 +282,7 @@ test("reader: a file neither reader can open gives one clear error", async () =>
 
 // ---------- xlsx_edit on workbooks ExcelJS cannot read ----------
 
-for (const variant of ["rich-drawing.xlsx", "rich-renamed.xlsx"]) {
+for (const variant of ["rich-absolute.xlsx", "rich-drawing.xlsx", "rich-renamed.xlsx"]) {
   test(`edit: ${variant} is edited, checked with the built-in reader, and reads back`, async () => {
     const out = variant.replace(".xlsx", "-out.xlsx");
     const msg = await xlsxEdit(at(variant), [
