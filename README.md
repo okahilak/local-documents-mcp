@@ -94,6 +94,8 @@ All edits in one call are applied together: if any edit is invalid, nothing is w
 - **"Cannot save over … it is open in Excel".** On Windows, a workbook that is open in Excel cannot be replaced. Close it in Excel and try again, or let Claude save the changes as a new file (the default). On macOS the save works, but close the workbook in Excel without saving and reopen it, or Excel may overwrite the changes.
 - **An Excel edit was refused.** Edits are checked before anything is written. If one edit in a request is invalid (for example, a cell inside an array formula or data table), nothing is saved and the error explains why.
 
+- **"Connection closed" or the extension stops responding.** Try again; Claude Desktop restarts the extension. If it keeps happening, the extension's log shows what happened (whether the connection was closed, the extension was stopped, or it stopped during a tool call). The log is `mcp-server-Local Documents.log` in `~/Library/Logs/Claude/` on macOS or `%APPDATA%\Claude\logs\` on Windows. It lists tool names, timings, memory use and error messages, which can include file names, but no document contents.
+
 Still stuck? [Open an issue](https://github.com/okahilak/local-documents-mcp/issues) with the error message and your operating system.
 
 ## Build from source

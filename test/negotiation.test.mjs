@@ -151,6 +151,38 @@ test("raw: plain legacy initialize handshake (no probe) still works", async () =
   }
 });
 
+test("diagnostics: startup, each tool call, the client disconnecting and the exit are logged to stderr", async () => {
+  const s = rawServer();
+  try {
+    await s.request(INITIALIZE(1));
+    s.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    await s.request({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "pdf_info", arguments: { path: "report.pdf" } } });
+    await s.request({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "pdf_render_page", arguments: { path: "report.pdf", page: 9 } } });
+  } finally {
+    await s.close();
+  }
+  const log = s.stderr();
+  assert.match(log, /pid \d+; memory: rss \d+ MB, heap \d+ MB\/\d+ MB, external \d+ MB; heap limit \d+ MB; system \d+ MB free of \d+ MB/);
+  assert.match(log, /start #1 pdf_info\n/);
+  assert.match(log, /done #1 pdf_info in [\d.]+s, ok; rss \d+ MB/);
+  assert.match(log, /start #2 pdf_render_page\n/);
+  assert.match(log, /done #2 pdf_render_page in [\d.]+s, error: Error: Page 9 is out of range/);
+  assert.doesNotMatch(log, /report\.pdf/, "tool arguments are not logged");
+  assert.match(log, /stdin ended: the client closed the connection\./);
+  assert.match(log, /Exiting with code 0 after [\d.]+s; rss \d+ MB/);
+});
+
+test("diagnostics: a termination signal is logged before the exit", { skip: process.platform === "win32" }, async () => {
+  const s = rawServer();
+  await s.request(INITIALIZE(1));
+  s.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  await s.request({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_directory", arguments: {} } });
+  const exited = new Promise((r) => s.child.on("exit", (code, signal) => r({ code, signal })));
+  s.child.kill("SIGTERM");
+  assert.deepEqual(await exited, { code: 143, signal: null });
+  assert.match(s.stderr(), /Received SIGTERM; shutting down\.[\s\S]*Exiting with code 143/);
+});
+
 test("raw: stdout carries only JSON-RPC, and garbage input does not kill the server", async () => {
   const s = rawServer();
   try {

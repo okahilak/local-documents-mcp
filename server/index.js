@@ -6,7 +6,9 @@ import "./stdio-guard.js";
 // loading them can never kill the process during Claude's `server/discover` probe
 // or the `initialize` handshake — it surfaces as a tool error instead.
 
+import os from "node:os";
 import path from "node:path";
+import v8 from "node:v8";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
@@ -16,8 +18,39 @@ import { MAX_BATCH, MAX_LIST_ENTRIES, createFolder, listDirectory, moveEntries, 
 const VERSION = "1.0.0";
 const log = (...args) => console.error("[local-documents]", ...args);
 
-process.on("uncaughtException", (err) => log("Uncaught exception:", err));
+// ---------- diagnostics ----------
+// Everything goes to stderr, which Claude Desktop writes to the extension's log file
+// ("mcp-server-Local Documents.log"). The aim is that a "Connection closed" can be traced:
+// whether the client closed the connection, the process was told to stop, or it died
+// during a tool call (a "start" line with no matching "done" line). Tool arguments are
+// never logged; error messages are, and they can contain file names.
+
+const startedAt = Date.now();
+const mb = (n) => `${Math.round(n / (1024 * 1024))} MB`;
+const seconds = (ms) => `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 0)}s`;
+function memory() {
+  const m = process.memoryUsage();
+  return `rss ${mb(m.rss)}, heap ${mb(m.heapUsed)}/${mb(m.heapTotal)}, external ${mb(m.external)}`;
+}
+const activeCalls = new Map(); // call number -> { name, started }
+const runningList = () =>
+  [...activeCalls].map(([n, c]) => `#${n} ${c.name} (${seconds(Date.now() - c.started)})`).join(", ");
+
+process.on("uncaughtException", (err) => log("Uncaught exception:", err, `| ${memory()}${activeCalls.size ? ` | running: ${runningList()}` : ""}`));
 process.on("unhandledRejection", (err) => log("Unhandled rejection:", err));
+process.on("exit", (code) =>
+  log(`Exiting with code ${code} after ${seconds(Date.now() - startedAt)}; ${memory()}${activeCalls.size ? `; calls still running: ${runningList()}` : ""}`)
+);
+for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1], ["SIGBREAK", 21]]) {
+  try {
+    process.on(signal, () => {
+      log(`Received ${signal}${activeCalls.size ? ` while running: ${runningList()}` : ""}; shutting down.`);
+      process.exit(128 + number);
+    });
+  } catch {} // a signal this platform does not support
+}
+process.stdin.on("end", () => log("stdin ended: the client closed the connection."));
+process.stdout.on("error", (err) => log(`stdout error (${err.code || err.message}): the client is no longer reading.`));
 
 // Allowed directories come from the command line (Claude Desktop expands the
 // multi-select user_config into separate args) and optionally from an env var.
@@ -31,6 +64,7 @@ try {
 const runtime = process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.version}`;
 log(`v${VERSION} on ${process.platform}/${process.arch}, ${runtime} (${process.execPath})`);
 log(`Allowed directories: ${roots.length ? roots.join(", ") : "(none configured)"}`);
+log(`pid ${process.pid}; memory: ${memory()}; heap limit ${mb(v8.getHeapStatistics().heap_size_limit)}; system ${mb(os.freemem())} free of ${mb(os.totalmem())}`);
 
 // ---------- lazy engine loading ----------
 
@@ -83,6 +117,34 @@ const outputArgs = {
 };
 const pathArg = z.string().describe("Absolute path to the file, or a path relative to an allowed directory.");
 
+const SLOW_CALL_LOG_MS = 30_000;
+let callCounter = 0;
+
+/** Log the start and end of every tool call, with its duration, outcome and memory use. */
+function logged(name, handler) {
+  return async (...args) => {
+    const n = ++callCounter;
+    const started = Date.now();
+    activeCalls.set(n, { name, started });
+    log(`start #${n} ${name}`);
+    const slow = setInterval(() => log(`still running #${n} ${name} after ${seconds(Date.now() - started)}; ${memory()}`), SLOW_CALL_LOG_MS);
+    slow.unref();
+    try {
+      const result = await handler(...args);
+      const errorText = result?.isError ? result.content?.find((c) => c.type === "text")?.text || "" : null;
+      const outcome = errorText === null ? "ok" : `error: ${errorText.length > 300 ? errorText.slice(0, 297) + "..." : errorText}`;
+      log(`done #${n} ${name} in ${seconds(Date.now() - started)}, ${outcome}; ${memory()}`);
+      return result;
+    } catch (err) {
+      log(`failed #${n} ${name} in ${seconds(Date.now() - started)}: ${err?.message || err}; ${memory()}`);
+      throw err;
+    } finally {
+      clearInterval(slow);
+      activeCalls.delete(n);
+    }
+  };
+}
+
 function wrap(fn) {
   return async (args) => {
     try {
@@ -95,7 +157,8 @@ function wrap(fn) {
 }
 
 function createServer() {
-  const server = new McpServer({ name: "local-documents", version: VERSION }, { capabilities: { tools: {} }, instructions });
+  const mcp = new McpServer({ name: "local-documents", version: VERSION }, { capabilities: { tools: {} }, instructions });
+  const server = { registerTool: (name, config, handler) => mcp.registerTool(name, config, logged(name, handler)) };
 
   server.registerTool(
     "pdf_info",
@@ -432,7 +495,7 @@ function createServer() {
     wrap(async ({ moves, create_folders }) => moveEntries(moves, { createFolders: create_folders ?? false }))
   );
 
-  return server;
+  return mcp;
 }
 
 // serveStdio owns protocol-era negotiation: it answers the 2026-07-28 `server/discover`
